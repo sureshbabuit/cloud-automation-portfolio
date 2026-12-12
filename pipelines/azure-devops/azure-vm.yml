@@ -1,0 +1,37 @@
+trigger: none
+pr:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - azure/vm-automation/terraform/**
+      - pipelines/azure-devops/azure-vm.yml
+
+pool:
+  vmImage: ubuntu-24.04
+
+steps:
+  - bash: |
+      set -euo pipefail
+      version=1.12.2
+      archive="terraform_${version}_linux_amd64.zip"
+      temp_dir="$(mktemp -d)"
+      trap 'rm -rf "$temp_dir"' EXIT
+      install_dir="$(Agent.TempDirectory)/terraform-bin"
+      mkdir -p "$install_dir"
+      cd "$temp_dir"
+      base_url="https://releases.hashicorp.com/terraform/${version}"
+      curl --fail --silent --show-error --remote-name "$base_url/$archive"
+      curl --fail --silent --show-error --remote-name "$base_url/terraform_${version}_SHA256SUMS"
+      grep " $archive$" "terraform_${version}_SHA256SUMS" | sha256sum --check --strict
+      unzip -o "$archive" -d "$install_dir"
+      echo "##vso[task.prependpath]$install_dir"
+    displayName: Install Terraform
+  - bash: |
+      set -euo pipefail
+      terraform fmt -check -recursive
+      terraform init -backend=false -input=false
+      terraform validate -no-color
+    workingDirectory: $(Build.SourcesDirectory)/azure/vm-automation/terraform
+    displayName: Check format and validate Azure VM configuration
