@@ -9,18 +9,19 @@ pr:
       - pipelines/azure-devops/azure-vm.yml
 
 
+
+
 parameters:
   - name: runPlan
     displayName: Run Azure lab plan
     type: boolean
     default: false
-  - name: sshPublicKey
-    displayName: SSH public key (auto uses a disposable key for plan)
-    type: string
-    default: auto
+
 
 pool:
   vmImage: ubuntu-24.04
+
+
 
 
 steps:
@@ -65,14 +66,6 @@ steps:
           export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
           export ARM_RESOURCE_PROVIDER_REGISTRATIONS=none
           export TF_VAR_subscription_id="$ARM_SUBSCRIPTION_ID"
-          if [[ "$SSH_PUBLIC_KEY" == auto ]]; then
-            key_dir="$(mktemp -d)"
-            trap 'rm -rf "$key_dir"' EXIT
-            ssh-keygen -q -t rsa -b 3072 -N '' -C plan-only -f "$key_dir/id_rsa"
-            SSH_PUBLIC_KEY="$(cat "$key_dir/id_rsa.pub")"
-          fi
-          export TF_VAR_admin_ssh_public_key="$SSH_PUBLIC_KEY"
           terraform plan -input=false -no-color
       env:
-        SSH_PUBLIC_KEY: ${{ parameters.sshPublicKey }}
         TF_IN_AUTOMATION: 'true'
