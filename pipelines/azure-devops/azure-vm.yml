@@ -128,7 +128,8 @@ steps:
           [[ "$state" == Succeeded ]]
       env:
         RUN_LIFECYCLE: '${{ parameters.runLifecycle }}'
-        TF_IN_AUTOMATION: 'true'  - ${{ if eq(parameters.runRhel, true) }}:
+        TF_IN_AUTOMATION: 'true'
+  - ${{ if eq(parameters.runRhel, true) }}:
     - task: AzureCLI@2
       displayName: Create and verify the RHEL lab VM
       inputs:
