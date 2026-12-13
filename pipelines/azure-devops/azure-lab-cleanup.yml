@@ -1,0 +1,76 @@
+trigger: none
+pr: none
+
+parameters:
+  - name: resourceGroup
+    displayName: Dedicated lab resource group name
+    type: string
+    default: select-lab-group
+  - name: deleteLabGroup
+    displayName: Delete the entire selected lab group
+    type: boolean
+    default: false
+
+pool:
+  vmImage: ubuntu-24.04
+
+jobs:
+  - job: Preview
+    displayName: Verify the lab group and list resources
+    steps:
+      - checkout: none
+      - task: AzureCLI@2
+        name: Inspect
+        inputs:
+          azureSubscription: azure-terraform-lab-wif
+          scriptType: bash
+          scriptLocation: inlineScript
+          inlineScript: |
+            set -euo pipefail
+            [[ "$LAB_GROUP" =~ ^rg-portfolio-[a-z0-9-]+$ ]] || { echo "Expected a dedicated portfolio resource group." >&2; exit 1; }
+            group_id="$(az group show --name "$LAB_GROUP" --query id -o tsv)"
+            owner="$(az group show --name "$LAB_GROUP" --query tags.portfolioLab -o tsv)"
+            if [[ "$owner" != true ]]; then
+              echo "The resource group must have the portfolioLab=true tag." >&2
+              exit 1
+            fi
+            inventory="$(az resource list --resource-group "$LAB_GROUP" --query "[].id" -o tsv | sort)"
+            digest="$(printf "%s" "$inventory" | sha256sum | cut -d " " -f 1)"
+            printf "Target: %s\nResources:\n%s\n" "$group_id" "$inventory"
+            echo "##vso[task.setvariable variable=groupId;isOutput=true]$group_id"
+            echo "##vso[task.setvariable variable=inventoryDigest;isOutput=true]$digest"
+        env:
+          LAB_GROUP: ${{ parameters.resourceGroup }}
+
+  - job: Delete
+    displayName: Delete the selected lab resource group
+    dependsOn: Preview
+    condition: and(succeeded(), ${{ eq(parameters.deleteLabGroup, true) }})
+    variables:
+      groupId: $[ dependencies.Preview.outputs['Inspect.groupId'] ]
+      inventoryDigest: $[ dependencies.Preview.outputs['Inspect.inventoryDigest'] ]
+    steps:
+      - checkout: none
+      - task: AzureCLI@2
+        inputs:
+          azureSubscription: azure-terraform-lab-wif
+          scriptType: bash
+          scriptLocation: inlineScript
+          inlineScript: |
+            set -euo pipefail
+            [[ "$LAB_GROUP" =~ ^rg-portfolio-[a-z0-9-]+$ ]] || { echo "Expected a dedicated portfolio resource group." >&2; exit 1; }
+            group_id="$(az group show --name "$LAB_GROUP" --query id -o tsv)"
+            owner="$(az group show --name "$LAB_GROUP" --query tags.portfolioLab -o tsv)"
+            inventory="$(az resource list --resource-group "$LAB_GROUP" --query "[].id" -o tsv | sort)"
+            digest="$(printf "%s" "$inventory" | sha256sum | cut -d " " -f 1)"
+            if [[ "$group_id" != "$EXPECTED_GROUP_ID" || "$owner" != true || "$digest" != "$EXPECTED_DIGEST" ]]; then
+              echo "The target or its inventory changed. Run a fresh preview." >&2
+              exit 1
+            fi
+            az group delete --name "$LAB_GROUP" --yes
+            [[ "$(az group exists --name "$LAB_GROUP" -o tsv)" == false ]]
+            echo "Deleted lab resource group: $LAB_GROUP"
+        env:
+          LAB_GROUP: ${{ parameters.resourceGroup }}
+          EXPECTED_GROUP_ID: $(groupId)
+          EXPECTED_DIGEST: $(inventoryDigest)
