@@ -36,10 +36,7 @@ jobs:
             fi
             inventory="$(az resource list --resource-group "$LAB_GROUP" --query "[].id" -o tsv | sort)"
             digest="$(printf "%s" "$inventory" | sha256sum | cut -d " " -f 1)"
-            printf "Target: %s
-Resources:
-%s
-" "$group_id" "$inventory"
+            printf "Target: %s\nResources:\n%s\n" "$group_id" "$inventory"
             echo "##vso[task.setvariable variable=groupId;isOutput=true]$group_id"
             echo "##vso[task.setvariable variable=inventoryDigest;isOutput=true]$digest"
         env:
