@@ -1,6 +1,7 @@
 terraform {
   required_version = ">= 1.8, < 2.0"
 
+
   required_providers {
     azurerm = {
       source  = "hashicorp/azurerm"
@@ -9,25 +10,25 @@ terraform {
   }
 }
 
+
 provider "azurerm" {
   features {}
   subscription_id = var.subscription_id
 }
+
 
 variable "subscription_id" {
   type        = string
   description = "Azure lab subscription ID."
 }
 
-variable "admin_ssh_public_key" {
-  type        = string
-  description = "SSH public key for the VM administrator."
-}
+
 
 resource "azurerm_resource_group" "lab" {
   name     = "rg-portfolio-vm-lab"
   location = "uksouth"
 }
+
 
 resource "azurerm_virtual_network" "lab" {
   name                = "vnet-portfolio-vm-lab"
@@ -36,6 +37,7 @@ resource "azurerm_virtual_network" "lab" {
   address_space       = ["10.42.0.0/16"]
 }
 
+
 resource "azurerm_subnet" "vm" {
   name                 = "workload"
   resource_group_name  = azurerm_resource_group.lab.name
@@ -43,10 +45,12 @@ resource "azurerm_subnet" "vm" {
   address_prefixes     = ["10.42.1.0/24"]
 }
 
+
 resource "azurerm_network_interface" "vm" {
   name                = "nic-portfolio-vm-lab"
   location            = azurerm_resource_group.lab.location
   resource_group_name = azurerm_resource_group.lab.name
+
 
   ip_configuration {
     name                          = "internal"
@@ -54,6 +58,7 @@ resource "azurerm_network_interface" "vm" {
     private_ip_address_allocation = "Dynamic"
   }
 }
+
 
 resource "azurerm_linux_virtual_machine" "lab" {
   name                            = "vm-portfolio-lab"
@@ -64,15 +69,18 @@ resource "azurerm_linux_virtual_machine" "lab" {
   disable_password_authentication = true
   network_interface_ids           = [azurerm_network_interface.vm.id]
 
+
   admin_ssh_key {
     username   = "azureadmin"
-    public_key = var.admin_ssh_public_key
+    public_key = trimspace(file("${path.module}/../../../shared/keys/vm-lab.pub"))
   }
+
 
   os_disk {
     caching              = "ReadWrite"
     storage_account_type = "Standard_LRS"
   }
+
 
   source_image_reference {
     publisher = "Canonical"
@@ -81,6 +89,7 @@ resource "azurerm_linux_virtual_machine" "lab" {
     version   = "latest"
   }
 }
+
 
 output "private_ip_address" {
   value = azurerm_network_interface.vm.private_ip_address
