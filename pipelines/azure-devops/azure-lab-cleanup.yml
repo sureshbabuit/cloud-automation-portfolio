@@ -1,0 +1,88 @@
+trigger: none
+pr: none
+
+parameters:
+  - name: resourceGroup
+    displayName: Dedicated lab resource group name
+    type: string
+    default: select-lab-group
+
+pool:
+  vmImage: ubuntu-24.04
+
+jobs:
+  - job: Preview
+    displayName: Verify the lab group and list resources
+    steps:
+      - checkout: none
+      - task: AzureCLI@2
+        name: Inspect
+        inputs:
+          azureSubscription: azure-terraform-lab-wif
+          scriptType: bash
+          scriptLocation: inlineScript
+          inlineScript: |
+            set -euo pipefail
+            [[ "$LAB_GROUP" =~ ^rg-portfolio-vm-lab-([0-9]+)$ ]] || { echo "Expected a run-specific lab group." >&2; exit 1; }
+            run_id="${BASH_REMATCH[1]}"
+            group_id="$(az group show --name "$LAB_GROUP" --query id -o tsv)"
+            owner="$(az group show --name "$LAB_GROUP" --query tags.portfolioRunId -o tsv)"
+            [[ "$owner" == "$run_id" ]] || { echo "Lab ownership tag mismatch." >&2; exit 1; }
+            inventory="$(az resource list --resource-group "$LAB_GROUP" --query "[].id" -o tsv | sort)"
+            digest="$(printf "%s" "$inventory" | sha256sum | cut -d " " -f 1)"
+            printf "Target: %s
+Resources:
+%s
+" "$group_id" "$inventory"
+            echo "##vso[task.setvariable variable=groupId;isOutput=true]$group_id"
+            echo "##vso[task.setvariable variable=inventoryDigest;isOutput=true]$digest"
+        env:
+          LAB_GROUP: ${{ parameters.resourceGroup }}
+
+  - job: Approve
+    displayName: Approve deletion of the reviewed lab group
+    dependsOn: Preview
+    pool: server
+    timeoutInMinutes: 65
+    steps:
+      - task: ManualValidation@1
+        timeoutInMinutes: 60
+        inputs:
+          notifyUsers: '$(Build.RequestedForEmail)'
+          approvers: '$(Build.RequestedForEmail)'
+          allowApproversToApproveTheirOwnRuns: true
+          instructions: 'Review the Preview log, including the resource group and every resource ID. Resume only to approve deletion of the entire group.'
+          onTimeout: reject
+
+  - job: Delete
+    displayName: Delete the approved lab resource group
+    dependsOn: [Preview, Approve]
+    variables:
+      groupId: $[ dependencies.Preview.outputs['Inspect.groupId'] ]
+      inventoryDigest: $[ dependencies.Preview.outputs['Inspect.inventoryDigest'] ]
+    steps:
+      - checkout: none
+      - task: AzureCLI@2
+        inputs:
+          azureSubscription: azure-terraform-lab-wif
+          scriptType: bash
+          scriptLocation: inlineScript
+          inlineScript: |
+            set -euo pipefail
+            [[ "$LAB_GROUP" =~ ^rg-portfolio-vm-lab-([0-9]+)$ ]] || exit 1
+            run_id="${BASH_REMATCH[1]}"
+            group_id="$(az group show --name "$LAB_GROUP" --query id -o tsv)"
+            owner="$(az group show --name "$LAB_GROUP" --query tags.portfolioRunId -o tsv)"
+            inventory="$(az resource list --resource-group "$LAB_GROUP" --query "[].id" -o tsv | sort)"
+            digest="$(printf "%s" "$inventory" | sha256sum | cut -d " " -f 1)"
+            if [[ "$group_id" != "$EXPECTED_GROUP_ID" || "$owner" != "$run_id" || "$digest" != "$EXPECTED_DIGEST" ]]; then
+              echo "The target or its inventory changed. Run a fresh preview." >&2
+              exit 1
+            fi
+            az group delete --name "$LAB_GROUP" --yes
+            [[ "$(az group exists --name "$LAB_GROUP" -o tsv)" == false ]]
+            echo "Deleted lab resource group: $LAB_GROUP"
+        env:
+          LAB_GROUP: ${{ parameters.resourceGroup }}
+          EXPECTED_GROUP_ID: $(groupId)
+          EXPECTED_DIGEST: $(inventoryDigest)
