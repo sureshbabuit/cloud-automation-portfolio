@@ -33,6 +33,11 @@ parameters:
     type: boolean
     default: false
 
+  - name: runWindows
+    displayName: Create and verify the Windows lab VM
+    type: boolean
+    default: false
+
 pool:
   vmImage: ubuntu-24.04
 
@@ -161,6 +166,43 @@ steps:
           terraform apply -input=false -no-color rhel.tfplan
           state="$(az vm show --resource-group "$group" --name vm-portfolio-rhel --query provisioningState -o tsv)"
           echo "RHEL VM provisioning state: $state"
+          [[ "$state" == Succeeded ]]
+          az group show --name "$group" --query id -o tsv
+      env:
+        TF_IN_AUTOMATION: 'true'
+  - ${{ if eq(parameters.runWindows, true) }}:
+    - task: AzureCLI@2
+      displayName: Create and verify the Windows lab VM
+      inputs:
+        azureSubscription: azure-terraform-lab-wif
+        scriptType: bash
+        scriptLocation: inlineScript
+        addSpnToEnvironment: true
+        workingDirectory: $(Build.SourcesDirectory)/azure/vm-automation/terraform/windows
+        inlineScript: |
+          set -euo pipefail
+          export ARM_USE_OIDC=true
+          export ARM_CLIENT_ID="$servicePrincipalId"
+          export ARM_TENANT_ID="$tenantId"
+          export ARM_OIDC_TOKEN="$idToken"
+          export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
+          export ARM_RESOURCE_PROVIDER_REGISTRATIONS=none
+          export TF_VAR_subscription_id="$ARM_SUBSCRIPTION_ID"
+          group="rg-portfolio-windows-$(Build.BuildId)"
+          export TF_VAR_resource_group_name="$group"
+          if [[ "$(az group exists --name "$group" -o tsv)" != false ]]; then
+            echo "Expected a new lab resource group: $group" >&2
+            exit 1
+          fi
+          az vm image show --location uksouth --urn MicrosoftWindowsServer:WindowsServer:2022-datacenter-g2:latest --query id -o tsv
+          export TF_VAR_admin_password="Aa9!$(openssl rand -hex 24)"
+          terraform fmt -check -recursive
+          terraform init -backend=false -input=false
+          terraform validate -no-color
+          terraform plan -input=false -no-color -out=windows.tfplan
+          terraform apply -input=false -no-color windows.tfplan
+          state="$(az vm show --resource-group "$group" --name vm-portfolio-win --query provisioningState -o tsv)"
+          echo "Windows VM provisioning state: $state"
           [[ "$state" == Succeeded ]]
           az group show --name "$group" --query id -o tsv
       env:
