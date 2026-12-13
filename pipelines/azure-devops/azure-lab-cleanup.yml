@@ -27,11 +27,13 @@ jobs:
           scriptLocation: inlineScript
           inlineScript: |
             set -euo pipefail
-            [[ "$LAB_GROUP" =~ ^rg-portfolio-vm-lab-([0-9]+)$ ]] || { echo "Expected a run-specific lab group." >&2; exit 1; }
-            run_id="${BASH_REMATCH[1]}"
+            [[ "$LAB_GROUP" =~ ^rg-portfolio-[a-z0-9-]+$ ]] || { echo "Expected a dedicated portfolio resource group." >&2; exit 1; }
             group_id="$(az group show --name "$LAB_GROUP" --query id -o tsv)"
-            owner="$(az group show --name "$LAB_GROUP" --query tags.portfolioRunId -o tsv)"
-            [[ "$owner" == "$run_id" ]] || { echo "Lab ownership tag mismatch." >&2; exit 1; }
+            owner="$(az group show --name "$LAB_GROUP" --query tags.portfolioLab -o tsv)"
+            if [[ "$owner" != true ]]; then
+              echo "The resource group must have the portfolioLab=true tag." >&2
+              exit 1
+            fi
             inventory="$(az resource list --resource-group "$LAB_GROUP" --query "[].id" -o tsv | sort)"
             digest="$(printf "%s" "$inventory" | sha256sum | cut -d " " -f 1)"
             printf "Target: %s
@@ -59,13 +61,12 @@ Resources:
           scriptLocation: inlineScript
           inlineScript: |
             set -euo pipefail
-            [[ "$LAB_GROUP" =~ ^rg-portfolio-vm-lab-([0-9]+)$ ]] || exit 1
-            run_id="${BASH_REMATCH[1]}"
+            [[ "$LAB_GROUP" =~ ^rg-portfolio-[a-z0-9-]+$ ]] || { echo "Expected a dedicated portfolio resource group." >&2; exit 1; }
             group_id="$(az group show --name "$LAB_GROUP" --query id -o tsv)"
-            owner="$(az group show --name "$LAB_GROUP" --query tags.portfolioRunId -o tsv)"
+            owner="$(az group show --name "$LAB_GROUP" --query tags.portfolioLab -o tsv)"
             inventory="$(az resource list --resource-group "$LAB_GROUP" --query "[].id" -o tsv | sort)"
             digest="$(printf "%s" "$inventory" | sha256sum | cut -d " " -f 1)"
-            if [[ "$group_id" != "$EXPECTED_GROUP_ID" || "$owner" != "$run_id" || "$digest" != "$EXPECTED_DIGEST" ]]; then
+            if [[ "$group_id" != "$EXPECTED_GROUP_ID" || "$owner" != true || "$digest" != "$EXPECTED_DIGEST" ]]; then
               echo "The target or its inventory changed. Run a fresh preview." >&2
               exit 1
             fi
