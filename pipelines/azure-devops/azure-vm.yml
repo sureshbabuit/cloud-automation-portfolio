@@ -64,14 +64,13 @@ steps:
       set -euo pipefail
       python3 -m py_compile azure/vm-automation/controller.py
       python3 -m pip install --quiet 'ansible-core>=2.19,<2.20'
-      ansible-galaxy collection install 'ansible.windows:3.2.0'
-      python3 -c 'import glob, yaml; [yaml.safe_load(open(p)) for p in glob.glob("ansible/*.yml")]'
-      ansible-playbook --syntax-check -i 'localhost,' ansible/site.yml
+      ansible-galaxy collection install -r ansible/collections/requirements.yml
+      python3 ansible/tests/check_layout.py
       cd azure/vm-automation/terraform/lab
       terraform fmt -check
       terraform init -backend=false -input=false
       terraform validate -no-color
-    displayName: Validate controller, common playbook and shared lab
+    displayName: Validate controller, role packaging, playbooks and shared lab
 
   - ${{ if or(parameters.runPlan, parameters.runUbuntu, parameters.runRhel, parameters.runWindows) }}:
     - task: AzureCLI@2
