@@ -134,6 +134,31 @@ def provision(machines):
     invoke('ubuntu', setup)
 
 
+# Explicit runtime manifest: never ship inventories, reports or unrelated files.
+RUNTIME_FILES = (
+    'ansible.cfg',
+    'playbooks/site.yml',
+    'playbooks/rhel_hardening.yml',
+    'playbooks/windows_hardening.yml',
+    'roles/rhel_hardening/defaults/main.yml',
+    'roles/rhel_hardening/tasks/main.yml',
+    'roles/windows_hardening/files/policy.ps1',
+    'roles/windows_hardening/tasks/main.yml',
+)
+
+
+def stage_playbooks(source):
+    """Rebuild the reviewed role tree inside the private per-run directory."""
+    commands = []
+    for name in RUNTIME_FILES:
+        path = source / name
+        require(path.resolve() == source.resolve() / name and path.is_file(),
+                f'Missing or linked Ansible file: {name}')
+        commands.append('mkdir -p ' + shlex.quote(str(Path(name).parent)))
+        commands.append('echo ' + enc(path.read_bytes()) + ' | base64 -d >' + shlex.quote(name))
+    return '\n'.join(commands) + '\n'
+
+
 def run(machines, osname, mode):
     require(osname in ('rhel', 'windows') and osname in machines and 'ubuntu' in machines, 'Need Ubuntu and a supported target')
     require(mode in ('audit', 'harden'), 'Unknown mode')
@@ -172,11 +197,12 @@ export LAB_WIN_PASSWORD
     inventory_data = {osname: {'hosts': {NAMES[osname]: vars_}}}
     # JSON is valid YAML. No user-supplied host patterns are passed to Ansible.
     script += 'echo ' + enc(json.dumps(inventory_data).encode()) + ' | base64 -d >hosts.yml\n'
-    for name in ('site.yml', 'rhel9.yml', 'windows2022.yml'):
-        script += 'echo ' + enc((Path('ansible') / name).read_bytes()) + ' | base64 -d >' + name + '\n'
+    script += stage_playbooks(Path('ansible'))
+    script += 'export ANSIBLE_CONFIG="$PWD/ansible.cfg" ANSIBLE_ROLES_PATH="$PWD/roles"\n'
+    script += f'playbook=playbooks/{osname}_hardening.yml\n'
     script += '''export ANSIBLE_NOCOLOR=1
-../env/bin/ansible-playbook -i hosts.yml site.yml --syntax-check
-../env/bin/ansible-playbook -i hosts.yml site.yml -e operation=MODE >ansible.log 2>&1 || { exit 1; }
+../env/bin/ansible-playbook -i hosts.yml "$playbook" --syntax-check
+../env/bin/ansible-playbook -i hosts.yml "$playbook" -e operation=MODE >ansible.log 2>&1 || { exit 1; }
 echo REPORT="$(gzip -c report.json | base64 -w0)"
 '''.replace('MODE', mode)
     import gzip
