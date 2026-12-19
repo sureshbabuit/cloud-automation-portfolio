@@ -8,6 +8,7 @@ pr:
       - azure/vm-automation/**
       - azure/networking/modules/vnet/**
       - ansible/**
+      - pipelines/azure-devops/azure-controller.yml
       - pipelines/azure-devops/azure-hardening.yml
       - pipelines/azure-devops/azure-vm.yml
 
@@ -17,7 +18,7 @@ parameters:
     type: boolean
     default: false
   - name: runUbuntu
-    displayName: Create Ubuntu with Ansible controller
+    displayName: Create plain Ubuntu VM
     type: boolean
     default: false
 
@@ -31,10 +32,6 @@ parameters:
     type: boolean
     default: false
 
-  - name: harden
-    displayName: Apply selected CIS settings to requested RHEL or Windows VMs (adds Ubuntu)
-    type: boolean
-    default: false
   - name: createNat
     displayName: Add paid outbound NAT gateway and IP for controller package downloads
     type: boolean
@@ -73,9 +70,9 @@ steps:
       terraform validate -no-color
     displayName: Validate controller, common playbook and shared lab
 
-  - ${{ if or(parameters.runPlan, parameters.runUbuntu, parameters.runRhel, parameters.runWindows, parameters.harden) }}:
+  - ${{ if or(parameters.runPlan, parameters.runUbuntu, parameters.runRhel, parameters.runWindows) }}:
     - task: AzureCLI@2
-      displayName: Plan or provision the shared lab and bootstrap its controller
+      displayName: Plan or provision the shared lab (VMs only)
       condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
       inputs:
         azureSubscription: azure-terraform-lab-wif
@@ -90,19 +87,20 @@ steps:
           export LAB_GROUP="rg-portfolio-vm-lab-$(Build.BuildId)"
           export TF_VAR_lab_name="$LAB_GROUP"
           export TF_VAR_create_nat="${NAT,,}"
-          if [[ ${HARDEN,,} == true && ${RHEL,,} != true && ${WINDOWS,,} != true ]]; then
-            echo 'Hardening requires RHEL or Windows.' >&2
-            exit 1
-          fi
           targets=()
-          if [[ ${UBUNTU,,} == true || ${HARDEN,,} == true ]]; then targets+=(ubuntu); fi
+          if [[ ${UBUNTU,,} == true ]]; then targets+=(ubuntu); fi
           if [[ ${RHEL,,} == true ]]; then targets+=(rhel); fi
           if [[ ${WINDOWS,,} == true ]]; then targets+=(windows); fi
           if (( ${#targets[@]} == 0 )); then targets+=(ubuntu); fi
           TF_VAR_targets=$(printf '%s\n' "${targets[@]}" | jq -R . | jq -sc .)
           export TF_VAR_targets
           if [[ ${WINDOWS,,} == true ]]; then
-            TF_VAR_admin_password="Aa9!$(openssl rand -hex 24)"
+            if [[ ${PLAN,,} == true ]]; then
+              TF_VAR_admin_password="Aa9!$(openssl rand -hex 24)"
+            else
+              [[ -n "$WIN_SECRET" && "$WIN_SECRET" != '$(LAB_WINDOWS_PASSWORD)' ]] || { echo 'Set secret LAB_WINDOWS_PASSWORD in both VM and controller pipelines'; exit 1; }
+              TF_VAR_admin_password="$WIN_SECRET"
+            fi
             export TF_VAR_admin_password
           fi
           [[ "$(az group exists -n "$LAB_GROUP" -o tsv)" == false ]] || exit 1
@@ -112,18 +110,12 @@ steps:
           if [[ ${PLAN,,} == true ]]; then exit 0; fi
           terraform -chdir="$tf" apply -input=false -no-color lab.tfplan
           terraform -chdir="$tf" output private_ips
-          python3 azure/vm-automation/controller.py provision
+          python3 azure/vm-automation/controller.py verify
       env:
         PLAN: '${{ parameters.runPlan }}'
         UBUNTU: '${{ parameters.runUbuntu }}'
         RHEL: '${{ parameters.runRhel }}'
         WINDOWS: '${{ parameters.runWindows }}'
-        HARDEN: '${{ parameters.harden }}'
+        WIN_SECRET: $(LAB_WINDOWS_PASSWORD)
         NAT: '${{ parameters.createNat }}'
-        REPORT_DIR: $(Build.ArtifactStagingDirectory)/reports
         TF_IN_AUTOMATION: 'true'
-  - ${{ if and(parameters.harden, not(parameters.runPlan)) }}:
-    - publish: $(Build.ArtifactStagingDirectory)/reports
-      displayName: Publish selected control values
-      artifact: lab-policy-observations
-      condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
