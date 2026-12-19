@@ -16,6 +16,9 @@ parameters:
     default: audit
     values: [audit, harden]
 
+variables:
+  - group: azure-lab-credentials
+
 pool:
   vmImage: ubuntu-24.04
 
@@ -34,6 +37,7 @@ steps:
         python3 azure/vm-automation/controller.py target
     env:
       LAB_GROUP: '${{ parameters.labGroup }}'
+      WIN_SECRET: $(WINDOWS_ADMIN_PASSWORD)
       TARGET: '${{ parameters.target }}'
       MODE: '${{ parameters.mode }}'
       REPORT_DIR: $(Build.ArtifactStagingDirectory)/reports
