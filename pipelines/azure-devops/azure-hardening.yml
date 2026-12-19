@@ -1,0 +1,47 @@
+trigger: none
+pr: none
+
+parameters:
+  - name: labGroup
+    displayName: Shared resource group (rg-portfolio-vm-lab-<build ID>)
+    type: string
+    default: select-group
+  - name: target
+    displayName: Exact RHEL or Windows hostname, VM name or private IPv4 address
+    type: string
+    default: select-target
+  - name: mode
+    displayName: CIS subset operation
+    type: string
+    default: audit
+    values: [audit, harden]
+
+variables:
+  - group: azure-lab-credentials
+
+pool:
+  vmImage: ubuntu-24.04
+
+steps:
+  - checkout: self
+    persistCredentials: false
+  - task: AzureCLI@2
+    displayName: Verify the lab and run one OS baseline through Ubuntu
+    condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+    inputs:
+      azureSubscription: azure-terraform-lab-wif
+      scriptType: bash
+      scriptLocation: inlineScript
+      inlineScript: |
+        set -euo pipefail
+        python3 azure/vm-automation/controller.py target
+    env:
+      LAB_GROUP: '${{ parameters.labGroup }}'
+      WIN_SECRET: $(WINDOWS_ADMIN_PASSWORD)
+      TARGET: '${{ parameters.target }}'
+      MODE: '${{ parameters.mode }}'
+      REPORT_DIR: $(Build.ArtifactStagingDirectory)/reports
+  - publish: $(Build.ArtifactStagingDirectory)/reports
+    artifact: lab-policy-observations
+    displayName: Publish selected control values
+    condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))

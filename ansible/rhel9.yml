@@ -1,0 +1,65 @@
+---
+# Selected kernel controls. Report live values, not a full CIS score.
+- name: Define expected kernel parameters
+  ansible.builtin.set_fact:
+    expected_state:
+      kernel.randomize_va_space: '2'
+      kernel.yama.ptrace_scope: '1'
+      net.ipv4.tcp_syncookies: '1'
+      net.ipv4.icmp_echo_ignore_broadcasts: '1'
+      net.ipv4.icmp_ignore_bogus_error_responses: '1'
+      net.ipv4.conf.all.send_redirects: '0'
+      net.ipv4.conf.default.send_redirects: '0'
+      net.ipv4.conf.all.accept_redirects: '0'
+      net.ipv4.conf.default.accept_redirects: '0'
+      net.ipv4.conf.all.accept_source_route: '0'
+      net.ipv4.conf.default.accept_source_route: '0'
+      net.ipv4.conf.all.log_martians: '1'
+      net.ipv4.conf.default.log_martians: '1'
+
+- name: Read current values
+  become: true
+  ansible.builtin.command: "sysctl -n {{ item }}"
+  loop: "{{ expected_state.keys() | list }}"
+  register: initial
+  changed_when: false
+
+- name: Record initial values without weakening stricter ptrace restrictions
+  ansible.builtin.set_fact:
+    before_state: "{{ dict(initial.results | map(attribute='item') | zip(initial.results | map(attribute='stdout'))) }}"
+
+- name: Keep a stricter existing ptrace setting
+  ansible.builtin.set_fact:
+    expected_state: "{{ expected_state | combine({'kernel.yama.ptrace_scope': before_state['kernel.yama.ptrace_scope']}) }}"
+  when: before_state['kernel.yama.ptrace_scope'] | int > 1
+
+- name: Apply only when explicitly requested
+  when: operation == 'harden'
+  become: true
+  block:
+    - name: Persist lab kernel settings
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-zz-portfolio.conf
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          {% for key, value in expected_state.items() %}
+          {{ key }} = {{ value }}
+          {% endfor %}
+    - name: Correct runtime drift
+      ansible.builtin.command: "sysctl -w {{ item.key }}={{ item.value }}"
+      loop: "{{ expected_state | dict2items }}"
+      when: before_state[item.key] != item.value
+      changed_when: true
+
+- name: Verify active kernel settings
+  become: true
+  ansible.builtin.command: "sysctl -n {{ item }}"
+  loop: "{{ expected_state.keys() | list }}"
+  register: final_values
+  changed_when: false
+
+- name: Record final values
+  ansible.builtin.set_fact:
+    after_state: "{{ dict(final_values.results | map(attribute='item') | zip(final_values.results | map(attribute='stdout'))) }}"
