@@ -17,11 +17,11 @@ pr:
 
 parameters:
   - name: runPlan
-    displayName: Run Azure lab plan
+    displayName: Run Ubuntu lab plan
     type: boolean
     default: false
-  - name: runLifecycle
-    displayName: Create, verify and delete the lab VM
+  - name: runUbuntu
+    displayName: Create and verify the Ubuntu lab VM
     type: boolean
     default: false
 
@@ -72,9 +72,9 @@ steps:
       terraform validate -no-color
     workingDirectory: $(Build.SourcesDirectory)/azure/vm-automation/terraform
     displayName: Check format and validate Azure VM configuration
-  - ${{ if or(eq(parameters.runPlan, true), eq(parameters.runLifecycle, true)) }}:
+  - ${{ if or(eq(parameters.runPlan, true), eq(parameters.runUbuntu, true)) }}:
     - task: AzureCLI@2
-      displayName: Check Azure connection and plan VM lab
+      displayName: Plan or create and verify the Ubuntu lab VM
       inputs:
         azureSubscription: azure-terraform-lab-wif
         scriptType: bash
@@ -90,49 +90,35 @@ steps:
           export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
           export ARM_RESOURCE_PROVIDER_REGISTRATIONS=none
           export TF_VAR_subscription_id="$ARM_SUBSCRIPTION_ID"
-          if [[ "$RUN_LIFECYCLE" != True && "$RUN_LIFECYCLE" != true ]]; then
+          if [[ "$RUN_UBUNTU" != True && "$RUN_UBUNTU" != true ]]; then
             terraform plan -input=false -no-color
             exit
           fi
 
-          group="rg-portfolio-vm-lab-$(Build.BuildId)"
+          group="rg-portfolio-ubuntu-$(Build.BuildId)"
           run_id="$(Build.BuildId)"
           if [[ "$(az group exists --name "$group" -o tsv)" != false ]]; then
             echo "The test resource group already exists: $group" >&2
             exit 1
           fi
 
-          cleanup() {
-            local status=$? owner
-            trap - EXIT
-            if [[ "$(az group exists --name "$group" -o tsv)" == false ]]; then
-              exit "$status"
-            fi
-            owner="$(az group show --name "$group" --query tags.portfolioRunId -o tsv)"
-            if [[ "$owner" != "$run_id" ]]; then
-              echo "Could not verify ownership of $group. Cleanup stopped." >&2
-              exit 1
-            fi
-            az group delete --name "$group" --yes || exit 1
-            [[ "$(az group exists --name "$group" -o tsv)" == false ]] || exit 1
-            echo "Lab resource group deleted: $group"
-            exit "$status"
-          }
-          trap cleanup EXIT
 
-          cat > lifecycle_override.tf <<EOF
+          echo "Use Portfolio Lab Master Cleanup to remove $group after testing."
+          cat > ubuntu_override.tf <<EOF
           resource "azurerm_resource_group" "lab" {
             name = "$group"
-            tags = { portfolioRunId = "$run_id" }
+            tags = { portfolioLab = "true", portfolioRunId = "$run_id" }
           }
           EOF
-          terraform plan -input=false -no-color -out=lifecycle.tfplan
-          terraform apply -input=false -no-color lifecycle.tfplan
+          terraform plan -input=false -no-color -out=ubuntu.tfplan
+          terraform apply -input=false -no-color ubuntu.tfplan
           state="$(az vm show --resource-group "$group" --name vm-portfolio-lab --query provisioningState -o tsv)"
-          echo "VM provisioning state: $state"
+          echo "Ubuntu VM provisioning state: $state"
           [[ "$state" == Succeeded ]]
+          [[ "$(az group show --name "$group" --query tags.portfolioLab -o tsv)" == true ]]
+          echo "Ubuntu lab retained for Master Cleanup: $group"
       env:
-        RUN_LIFECYCLE: '${{ parameters.runLifecycle }}'
+        RUN_UBUNTU: '${{ parameters.runUbuntu }}'
         TF_IN_AUTOMATION: 'true'
   - ${{ if eq(parameters.runRhel, true) }}:
     - task: AzureCLI@2
