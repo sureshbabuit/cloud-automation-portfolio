@@ -1,0 +1,5 @@
+---
+- name: Restrict the shared baseline to windows
+  ansible.builtin.import_playbook: site.yml
+  vars:
+    requested_os: windows
