@@ -1,0 +1,14 @@
+---
+- name: Check stand-alone server policy and remediate on request
+  ansible.windows.win_powershell:
+    error_action: stop
+    parameters:
+      Apply: "{{ operation == 'harden' }}"
+    script: "{{ lookup('ansible.builtin.file', role_path ~ '/files/policy.ps1') }}"
+  register: policy
+
+- name: Record configured policy values
+  ansible.builtin.set_fact:
+    before_state: "{{ policy.result.before }}"
+    after_state: "{{ policy.result.after }}"
+    expected_state: "{{ policy.result.expected }}"
