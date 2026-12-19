@@ -101,7 +101,7 @@ steps:
             if [[ ${PLAN,,} == true ]]; then
               TF_VAR_admin_password="Aa9!$(openssl rand -hex 24)"
             else
-              [[ -n "$WIN_SECRET" && "$WIN_SECRET" != '$(WINDOWS_ADMIN_PASSWORD)' ]] || { echo 'Set secret WINDOWS_ADMIN_PASSWORD in azure-lab-credentials'; exit 1; }
+              [[ -n "$WIN_SECRET" && "$WIN_SECRET" != '$''(WINDOWS_ADMIN_PASSWORD)' ]] || { echo 'Set secret WINDOWS_ADMIN_PASSWORD in azure-lab-credentials'; exit 1; }
               TF_VAR_admin_password="$WIN_SECRET"
             fi
             export TF_VAR_admin_password
