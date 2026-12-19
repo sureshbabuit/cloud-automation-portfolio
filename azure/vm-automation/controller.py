@@ -97,15 +97,23 @@ $cert = New-SelfSignedCertificate -Subject 'CN=portfolio-win' -TextExtension @('
 Set-Service WinRM -StartupType Automatic
 Start-Service WinRM
 New-Item -Path WSMan:\localhost\Listener -Transport HTTPS -Address * -CertificateThumbPrint $cert.Thumbprint -Force | Out-Null
+Get-NetFirewallRule -DisplayName 'Portfolio HTTPS controller' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 New-NetFirewallRule -DisplayName 'Portfolio HTTPS controller' -Direction Inbound -LocalPort 5986 -Protocol TCP -Action Allow -RemoteAddress 'CONTROLLER_IP' | Out-Null
 Write-Output ('CERT=' + [Convert]::ToBase64String($cert.RawData))
 '''
 
 
 def provision(machines):
-    require(set(machines) == set(json.loads(os.environ['TF_VAR_targets'])), 'Unexpected target set')
     if 'ubuntu' not in machines:
-        return
+        require(os.environ.get('CREATE_UBUNTU', '').lower() == 'true', 'Select createUbuntu or supply a lab with Ubuntu')
+        subnet = next(iter(machines.values()))[2]
+        subprocess.run(['az', 'vm', 'create', '-g', GROUP, '-n', CONTROLLER,
+                        '--image', 'Canonical:ubuntu-24_04-lts:server:latest', '--size', 'Standard_B2s',
+                        '--subnet', subnet, '--public-ip-address', '', '--nsg', '', '--storage-sku', 'Standard_LRS',
+                        '--admin-username', 'azureadmin', '--ssh-key-values', 'shared/keys/vm-lab.pub',
+                        '--only-show-errors', '-o', 'none'], check=True)
+        machines = inventory()
+    require('ubuntu' in machines, 'Ubuntu controller missing')
     boot = invoke('ubuntu', BOOT)
     ctrl = machines['ubuntu'][0]
     setup = 'cd /root/portfolio\n'
@@ -114,22 +122,15 @@ def provision(machines):
         base64.b64decode(key, validate=True)
         auth = 'from="' + ctrl + '",restrict ssh-ed25519 ' + key + ' lab-controller'
         host = invoke('rhel', 'file=/home/azureadmin/.ssh/authorized_keys\n' +
-                      'test -f "$file"\nprintf "\\n%s\\n" ' + shlex.quote(auth) + ' >>"$file"\n' +
+                      'test -f "$file"\nsed -i "/ lab-controller$/d" "$file"\nprintf "\\n%s\\n" ' + shlex.quote(auth) + ' >>"$file"\n' +
                       'echo HOST="$(cut -d\' \' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)"')
         known = machines['rhel'][0] + ' ' + field(host, 'HOST')
         setup += 'echo ' + shlex.quote(known) + ' >known_hosts\n'
     if 'windows' in machines:
         cert = field(invoke('windows', WIN.replace('TARGET_IP', machines['windows'][0]).replace('CONTROLLER_IP', ctrl)), 'CERT')
         base64.b64decode(cert, validate=True)
-        pub = base64.b64decode(field(boot, 'TRANSPORT'), validate=True)
-        with tempfile.NamedTemporaryFile() as f:
-            f.write(pub)
-            f.flush()
-            cipher = subprocess.check_output(['openssl', 'pkeyutl', '-encrypt', '-pubin', '-keyform', 'DER', '-inkey', f.name,
-                                              '-pkeyopt', 'rsa_padding_mode:oaep', '-pkeyopt', 'rsa_oaep_md:sha256'],
-                                             input=os.environ['TF_VAR_admin_password'].encode())
         setup += 'echo ' + cert + ' | base64 -d >cert.der\nopenssl x509 -inform DER -in cert.der -out win.pem\n'
-        setup += 'echo ' + enc(cipher) + ' | base64 -d >win.enc\n'
+
     invoke('ubuntu', setup)
 
 
@@ -154,7 +155,18 @@ cd "$work"
         vars_.update(ansible_connection='winrm', ansible_port=5986, ansible_winrm_scheme='https',
                      ansible_winrm_transport='ntlm', ansible_winrm_server_cert_validation='validate',
                      ansible_winrm_ca_trust_path=root+'win.pem', ansible_password="{{ lookup('env', 'LAB_WIN_PASSWORD') }}")
-        script += '''LAB_WIN_PASSWORD=$(openssl pkeyutl -decrypt -inkey ../transport.pem -in ../win.enc -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256)
+        password = os.environ.pop('WIN_SECRET', '')
+        require(password and password != '$(WINDOWS_ADMIN_PASSWORD)' and '\n' not in password and '\r' not in password, 'Missing or invalid Windows Library secret')
+        boot = invoke('ubuntu', 'cd /root/portfolio\n' + BOOT.splitlines()[-1])
+        pub = base64.b64decode(field(boot, 'TRANSPORT'), validate=True)
+        with tempfile.NamedTemporaryFile() as f:
+            f.write(pub)
+            f.flush()
+            cipher = subprocess.check_output(['openssl', 'pkeyutl', '-encrypt', '-pubin', '-keyform', 'DER', '-inkey', f.name,
+                                              '-pkeyopt', 'rsa_padding_mode:oaep', '-pkeyopt', 'rsa_oaep_md:sha256'],
+                                             input=password.encode())
+        script += 'echo ' + enc(cipher) + ' | base64 -d >win.enc\n'
+        script += '''LAB_WIN_PASSWORD=$(openssl pkeyutl -decrypt -inkey ../transport.pem -in win.enc -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256)
 export LAB_WIN_PASSWORD
 '''
     inventory_data = {osname: {'hosts': {NAMES[osname]: vars_}}}
@@ -164,7 +176,7 @@ export LAB_WIN_PASSWORD
         script += 'echo ' + enc((Path('ansible') / name).read_bytes()) + ' | base64 -d >' + name + '\n'
     script += '''export ANSIBLE_NOCOLOR=1
 ../env/bin/ansible-playbook -i hosts.yml site.yml --syntax-check
-../env/bin/ansible-playbook -i hosts.yml site.yml -e operation=MODE >ansible.log 2>&1 || { cp ansible.log ../last-failure.log; exit 1; }
+../env/bin/ansible-playbook -i hosts.yml site.yml -e operation=MODE >ansible.log 2>&1 || { exit 1; }
 echo REPORT="$(gzip -c report.json | base64 -w0)"
 '''.replace('MODE', mode)
     import gzip
@@ -179,16 +191,15 @@ echo REPORT="$(gzip -c report.json | base64 -w0)"
 
 if __name__ == '__main__':
     hosts = inventory()
-    if sys.argv[1:] == ['provision']:
+    if sys.argv[1:] == ['verify']:
+        require(set(hosts) == set(json.loads(os.environ['TF_VAR_targets'])), 'Unexpected target set')
+        print('Verified lab VMs:', sorted(hosts))
+    elif sys.argv[1:] == ['setup']:
         provision(hosts)
-        if os.environ['HARDEN'].lower() == 'true':
-            for osname in ('rhel', 'windows'):
-                if osname in hosts:
-                    run(hosts, osname, 'harden')
     elif sys.argv[1:] == ['target']:
         target = os.environ['TARGET'].strip().lower()
         choices = [osname for osname, (ip, hostname, _) in hosts.items() if target and target in (ip, hostname, NAMES[osname])]
         require(len(choices) == 1 and choices[0] != 'ubuntu', 'Provide one exact RHEL or Windows hostname or private IP')
         run(hosts, choices[0], os.environ['MODE'])
     else:
-        raise SystemExit('Expected provision or target')
+        raise SystemExit('Expected verify, setup or target')
