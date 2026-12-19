@@ -1,0 +1,32 @@
+trigger: none
+pr: none
+
+parameters:
+  - name: labGroup
+    displayName: Shared resource group (rg-portfolio-vm-lab-<build ID>)
+    type: string
+    default: select-group
+  - name: createUbuntu
+    displayName: Create private Ubuntu if missing (additional VM cost)
+    type: boolean
+    default: false
+
+pool:
+  vmImage: ubuntu-24.04
+
+steps:
+  - checkout: self
+    persistCredentials: false
+  - task: AzureCLI@2
+    displayName: Set up Ubuntu controller and target connectivity
+    condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+    inputs:
+      azureSubscription: azure-terraform-lab-wif
+      scriptType: bash
+      scriptLocation: inlineScript
+      inlineScript: |
+        set -euo pipefail
+        python3 azure/vm-automation/controller.py setup
+    env:
+      LAB_GROUP: '${{ parameters.labGroup }}'
+      CREATE_UBUNTU: '${{ parameters.createUbuntu }}'
