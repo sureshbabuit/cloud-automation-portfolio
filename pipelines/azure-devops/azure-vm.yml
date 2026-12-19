@@ -37,6 +37,9 @@ parameters:
     type: boolean
     default: false
 
+variables:
+  - group: azure-lab-credentials
+
 pool:
   vmImage: ubuntu-24.04
 
@@ -98,7 +101,7 @@ steps:
             if [[ ${PLAN,,} == true ]]; then
               TF_VAR_admin_password="Aa9!$(openssl rand -hex 24)"
             else
-              [[ -n "$WIN_SECRET" && "$WIN_SECRET" != '$(LAB_WINDOWS_PASSWORD)' ]] || { echo 'Set secret LAB_WINDOWS_PASSWORD in both VM and controller pipelines'; exit 1; }
+              [[ -n "$WIN_SECRET" && "$WIN_SECRET" != '$(WINDOWS_ADMIN_PASSWORD)' ]] || { echo 'Set secret WINDOWS_ADMIN_PASSWORD in azure-lab-credentials'; exit 1; }
               TF_VAR_admin_password="$WIN_SECRET"
             fi
             export TF_VAR_admin_password
@@ -116,6 +119,6 @@ steps:
         UBUNTU: '${{ parameters.runUbuntu }}'
         RHEL: '${{ parameters.runRhel }}'
         WINDOWS: '${{ parameters.runWindows }}'
-        WIN_SECRET: $(LAB_WINDOWS_PASSWORD)
+        WIN_SECRET: $(WINDOWS_ADMIN_PASSWORD)
         NAT: '${{ parameters.createNat }}'
         TF_IN_AUTOMATION: 'true'
