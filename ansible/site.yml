@@ -15,8 +15,7 @@
           - group_names | intersect(['rhel', 'windows']) | length == 1
           - inventory_hostname != 'localhost'
     - name: Check transport and gather OS identity
-      ansible.builtin.setup:
-        gather_subset: [min]
+      ansible.builtin.gather_facts: {}
     - name: Require the expected operating system
       ansible.builtin.assert:
         that:
