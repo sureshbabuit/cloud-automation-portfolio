@@ -1,5 +1,30 @@
 # Shared Ansible lab baseline
 
+## Role layout
+
+Run the examples from the repository root. The root site.yml is a compatibility import. The controller selects playbooks/rhel_hardening.yml or playbooks/windows_hardening.yml. Both import playbooks/site.yml, which checks the mode, single target and OS before running the matching role. The default operation is audit.
+
+| Component | Responsibility |
+| --- | --- |
+| roles/rhel_hardening/defaults/main.yml | 13 sysctl settings. A stricter existing ptrace setting is retained. |
+| roles/rhel_hardening/tasks/main.yml | Read, optionally persist and apply, then verify runtime values. |
+| roles/windows_hardening/tasks/main.yml | Pass the requested operation to the PowerShell policy and collect observations. |
+| roles/windows_hardening/files/policy.ps1 | Seven registry settings and the local Guest account on standalone Windows Server 2022. |
+| collections/requirements.yml | Windows collection version used by CI. Keep the controller setup pin aligned. |
+
+The controller creates inventory for a single VM at runtime. Never commit real inventories, private keys, passwords or generated reports. Add new runtime dependencies to RUNTIME_FILES in azure/vm-automation/controller.py. The controller stages only listed files in its temporary workspace.
+
+### Validate without VMs
+
+From the repository root on Linux, with ansible-core 2.19 installed, run
+
+```bash
+ansible-galaxy collection install -r ansible/collections/requirements.yml
+python3 ansible/tests/check_layout.py
+```
+
+This checks YAML, staging, control counts and playbook syntax. Run separate audits against lab hosts to verify the effective settings.
+
 This directory has no cloud SDK dependency. Use site.yml with an inventory containing exactly one reachable RHEL 9 host in the rhel group or one Windows Server 2022 stand-alone host in the windows group. Ubuntu is the controller in the Azure lab and is never a target. The default operation is audit. The harden operation changes the target. Use disposable systems until validated.
 
 ## Run with an existing inventory
@@ -17,11 +42,12 @@ rhel:
 
 ~~~bash
 # Run in a private working copy. Copy the report out after each run.
+export ANSIBLE_CONFIG="$PWD/ansible/ansible.cfg"
 ansible-playbook -i /secure/one-host.yml ansible/site.yml -e operation=audit
 ansible-playbook -i /secure/one-host.yml ansible/site.yml -e operation=harden
 ~~~
 
-Read report.json beside site.yml. It contains before, expected and after values. An audit can succeed while drift exists. Hardening fails on remaining observed drift. No automatic reboot, rollback, full compliance score or independent scanner is included. Some Windows settings need a restart or a password change to take full effect. Re-audit after restarting. The RHEL report covers live sysctl values and does not prove persistence after reboot.
+Read ansible/report.json for a local run. It contains before, expected and after values. An audit can succeed while drift exists. Hardening fails on remaining observed drift. No automatic reboot, rollback, full compliance score or independent scanner is included. Some Windows settings need a restart or a password change to take full effect. Re-audit after restarting. The RHEL report covers live sysctl values and does not prove persistence after reboot.
 
 ## Scope and references
 

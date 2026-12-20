@@ -1,0 +1,5 @@
+---
+- name: Restrict the shared baseline to rhel
+  ansible.builtin.import_playbook: site.yml
+  vars:
+    requested_os: rhel

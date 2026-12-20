@@ -1,0 +1,48 @@
+---
+# Scope is limited to a single, Azure-verified inventory entry per invocation.
+- name: Check and optionally remediate one portfolio VM
+  hosts: rhel:windows
+  gather_facts: false
+  any_errors_fatal: true
+  vars:
+    operation: audit
+  tasks:
+    - name: Reject ambiguous targets and unknown modes
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+          - operation in ['audit', 'harden']
+          - group_names | intersect(['rhel', 'windows']) | length == 1
+          - inventory_hostname != 'localhost'
+          - requested_os is not defined or requested_os in group_names
+    - name: Check transport and gather OS identity
+      ansible.builtin.gather_facts: {}
+    - name: Require the expected operating system
+      ansible.builtin.assert:
+        that:
+          - >-
+            ('rhel' in group_names and ansible_facts.distribution == 'RedHat' and
+            ansible_facts.distribution_major_version == '9') or
+            ('windows' in group_names and 'Windows Server 2022' in ansible_facts.distribution)
+    - name: Evaluate RHEL settings
+      ansible.builtin.import_role:
+        name: rhel_hardening
+      when: "'rhel' in group_names"
+
+    - name: Evaluate Windows settings
+      ansible.builtin.import_role:
+        name: windows_hardening
+      when: "'windows' in group_names"
+
+    - name: Save before and after observations on the controller
+      ansible.builtin.copy:
+        dest: "{{ playbook_dir }}/../report.json"
+        mode: '0600'
+        content: >-
+          {{ {'target': inventory_hostname, 'mode': operation, 'scope': 'CIS subset only',
+              'before': before_state, 'after': after_state, 'expected': expected_state} | to_json }}
+      delegate_to: localhost
+    - name: Fail if remediation left drift
+      ansible.builtin.assert:
+        that: after_state == expected_state
+      when: operation == 'harden'
