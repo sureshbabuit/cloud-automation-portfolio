@@ -1,0 +1,14 @@
+trigger: none
+pr: none
+parameters:
+  - name: deleteResources
+    displayName: Request deletion (requires review and approval)
+    type: boolean
+    default: false
+pool:
+  vmImage: ubuntu-24.04
+jobs:
+  - template: templates/cleanup-lab.yml
+    parameters:
+      mode: master
+      deleteResources: ${{ parameters.deleteResources }}

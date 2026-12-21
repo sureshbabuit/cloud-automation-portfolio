@@ -1,0 +1,19 @@
+trigger: none
+pr: none
+parameters:
+  - name: deleteResources
+    displayName: Request deletion (requires review and approval)
+    type: boolean
+    default: false
+  - name: resourceGroup
+    displayName: Dedicated lab resource group
+    type: string
+    default: rg-portfolio-storage-lab
+pool:
+  vmImage: ubuntu-24.04
+jobs:
+  - template: templates/cleanup-lab.yml
+    parameters:
+      mode: storage
+      resourceGroup: '${{ parameters.resourceGroup }}'
+      deleteResources: ${{ parameters.deleteResources }}

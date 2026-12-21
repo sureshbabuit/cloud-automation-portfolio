@@ -37,11 +37,6 @@ variable "admin_password" {
   default   = null
 }
 
-variable "create_nat" {
-  type    = bool
-  default = false
-}
-
 resource "azurerm_resource_group" "lab" {
   name     = var.lab_name
   location = "uksouth"
@@ -51,52 +46,15 @@ resource "azurerm_resource_group" "lab" {
   }
 }
 
-module "networking" {
-  source = "../../../networking/modules/vnet"
-
-  resource_group_name = azurerm_resource_group.lab.name
-  location            = azurerm_resource_group.lab.location
-  vnet_name           = "vnet-portfolio-vm-lab"
-  vnet_cidr           = "10.42.0.0/16"
-  subnet_name         = "workload"
-  subnet_cidr         = "10.42.1.0/24"
+locals {
+  shared_vm_subnet_id = "/subscriptions/${var.subscription_id}/resourceGroups/rg-portfolio-network-lab/providers/Microsoft.Network/virtualNetworks/vnet-portfolio-lab/subnets/snet-vm"
 }
+
 
 locals {
-  rg       = azurerm_resource_group.lab.name
-  region   = azurerm_resource_group.lab.location
-  names    = { ubuntu = "vm-portfolio-lab", rhel = "vm-portfolio-rhel", windows = "vm-portfolio-win" }
-  outbound = var.create_nat && contains(var.targets, "ubuntu") ? 1 : 0
-}
-
-# Optional explicit outbound access for controller package downloads. No public VM NIC.
-resource "azurerm_public_ip" "egress" {
-  count               = local.outbound
-  name                = "pip-lab-egress"
-  location            = local.region
-  resource_group_name = local.rg
-  allocation_method   = "Static"
-  sku                 = "Standard"
-}
-
-resource "azurerm_nat_gateway" "lab" {
-  count               = local.outbound
-  name                = "nat-lab"
-  location            = local.region
-  resource_group_name = local.rg
-  sku_name            = "Standard"
-}
-
-resource "azurerm_nat_gateway_public_ip_association" "lab" {
-  count                = local.outbound
-  nat_gateway_id       = azurerm_nat_gateway.lab[0].id
-  public_ip_address_id = azurerm_public_ip.egress[0].id
-}
-
-resource "azurerm_subnet_nat_gateway_association" "lab" {
-  count          = local.outbound
-  subnet_id      = module.networking.subnet_id
-  nat_gateway_id = azurerm_nat_gateway.lab[0].id
+  rg     = azurerm_resource_group.lab.name
+  region = azurerm_resource_group.lab.location
+  names  = { ubuntu = "vm-portfolio-lab", rhel = "vm-portfolio-rhel", windows = "vm-portfolio-win" }
 }
 
 resource "azurerm_network_interface" "vm" {
@@ -107,7 +65,7 @@ resource "azurerm_network_interface" "vm" {
 
   ip_configuration {
     name                          = "internal"
-    subnet_id                     = module.networking.subnet_id
+    subnet_id                     = local.shared_vm_subnet_id
     private_ip_address_allocation = "Dynamic"
   }
 }

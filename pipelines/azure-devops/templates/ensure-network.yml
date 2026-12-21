@@ -1,0 +1,22 @@
+# Run after Terraform installation; plan-only never creates Azure resources.
+parameters:
+  - name: apply
+    type: boolean
+    default: false
+  - name: createNat
+    type: boolean
+    default: false
+
+steps:
+  - task: AzureCLI@2
+    displayName: Ensure shared lab network (create once or reuse)
+    condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+    inputs:
+      azureSubscription: azure-terraform-lab-wif
+      scriptType: bash
+      scriptLocation: scriptPath
+      scriptPath: azure/networking/scripts/ensure-network.sh
+      addSpnToEnvironment: true
+    env:
+      APPLY_NETWORK: '${{ parameters.apply }}'
+      CREATE_NAT: '${{ parameters.createNat }}'

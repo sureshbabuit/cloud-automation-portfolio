@@ -6,7 +6,8 @@ pr:
   paths:
     include:
       - azure/vm-automation/**
-      - azure/networking/modules/vnet/**
+      - azure/networking/**
+      - pipelines/azure-devops/templates/ensure-network.yml
       - ansible/**
       - pipelines/azure-devops/azure-controller.yml
       - pipelines/azure-devops/azure-hardening.yml
@@ -33,7 +34,7 @@ parameters:
     default: false
 
   - name: createNat
-    displayName: Add paid outbound NAT gateway and IP for controller package downloads
+    displayName: Create shared network with paid outbound NAT (if absent)
     type: boolean
     default: false
 
@@ -73,6 +74,10 @@ steps:
     displayName: Validate controller, role packaging, playbooks and shared lab
 
   - ${{ if or(parameters.runPlan, parameters.runUbuntu, parameters.runRhel, parameters.runWindows) }}:
+    - template: templates/ensure-network.yml
+      parameters:
+        apply: ${{ not(parameters.runPlan) }}
+        createNat: ${{ parameters.createNat }}
     - task: AzureCLI@2
       displayName: Plan or provision the shared lab (VMs only)
       condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
@@ -88,7 +93,6 @@ steps:
           export ARM_RESOURCE_PROVIDER_REGISTRATIONS=none TF_VAR_subscription_id="$ARM_SUBSCRIPTION_ID"
           export LAB_GROUP="rg-portfolio-vm-lab-$(Build.BuildId)"
           export TF_VAR_lab_name="$LAB_GROUP"
-          export TF_VAR_create_nat="${NAT,,}"
           targets=()
           if [[ ${UBUNTU,,} == true ]]; then targets+=(ubuntu); fi
           if [[ ${RHEL,,} == true ]]; then targets+=(rhel); fi
@@ -119,5 +123,4 @@ steps:
         RHEL: '${{ parameters.runRhel }}'
         WINDOWS: '${{ parameters.runWindows }}'
         WIN_SECRET: $(WINDOWS_ADMIN_PASSWORD)
-        NAT: '${{ parameters.createNat }}'
         TF_IN_AUTOMATION: 'true'

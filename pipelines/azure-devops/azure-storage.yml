@@ -14,23 +14,11 @@ parameters:
   - name: location
     type: string
     default: uksouth
+    values: [uksouth]
   - name: replicationType
     type: string
     default: LRS
     values: [LRS, ZRS, GRS, RAGRS, GZRS, RAGZRS]
-  - name: backendResourceGroup
-    displayName: Existing remote state resource group (required for apply)
-    type: string
-    default: none
-  - name: backendStorageAccount
-    type: string
-    default: none
-  - name: backendContainer
-    type: string
-    default: none
-  - name: backendKey
-    type: string
-    default: storage-lab.tfstate
 
 pool:
   vmImage: ubuntu-24.04
@@ -62,6 +50,9 @@ stages:
               set -euo pipefail
               terraform -chdir=azure/storage fmt -check -recursive
             displayName: Check Terraform formatting
+          - template: templates/ensure-network.yml
+            parameters:
+              apply: ${{ eq(parameters.mode, 'apply') }}
           - task: AzureCLI@2
             displayName: Initialize, validate and plan Storage Account
             inputs:
@@ -76,26 +67,14 @@ stages:
                 export ARM_RESOURCE_PROVIDER_REGISTRATIONS=none ARM_USE_AZUREAD=true
                 export TF_VAR_subscription_id="$ARM_SUBSCRIPTION_ID" TF_IN_AUTOMATION=true
                 cd azure/storage/terraform/lab
-                if [[ "$BACKEND_ACCOUNT" != none || "$BACKEND_RG" != none || "$BACKEND_CONTAINER" != none ]]; then
-                  [[ "$BACKEND_ACCOUNT" != none && "$BACKEND_RG" != none && "$BACKEND_CONTAINER" != none ]] || { echo 'Supply all three remote backend parameters'; exit 1; }
-                  printf 'terraform {
-                  backend "azurerm" {}
-                }
-                ' > backend.pipeline.tf
-                  terraform init -input=false -backend-config="resource_group_name=$BACKEND_RG" -backend-config="storage_account_name=$BACKEND_ACCOUNT" -backend-config="container_name=$BACKEND_CONTAINER" -backend-config="key=$BACKEND_KEY" -backend-config=use_azuread_auth=true -backend-config=use_oidc=true
-                else
-                  [[ "$MODE" == plan ]] || { echo 'Apply requires an existing remote state backend'; exit 1; }
-                  terraform init -input=false
-                fi
+                terraform init -input=false
                 export TF_VAR_location="$LOCATION" TF_VAR_replication_type="$REPLICATION"
                 export TF_VAR_storage_account_name="$ACCOUNT_NAME"
                 if [[ "$ACCOUNT_NAME" == auto ]]; then
                   suffix="$(printf '%s' "$ARM_SUBSCRIPTION_ID" | sha256sum | cut -c1-12)"
                   export TF_VAR_storage_account_name="stportfolio$suffix"
                 fi
-                if [[ "$BACKEND_ACCOUNT" == none ]]; then
-                  [[ "$(az group exists -n rg-portfolio-storage-lab -o tsv)" == false ]] || { echo 'Existing lab requires remote state; refusing stateless plan'; exit 1; }
-                fi
+                [[ "$(az group exists -n rg-portfolio-storage-lab -o tsv)" == false ]] || { echo 'Existing disposable lab must be cleaned up before a new run'; exit 1; }
                 terraform validate -no-color
                 mkdir -p "$(Build.ArtifactStagingDirectory)/storage-plan"
                 terraform plan -input=false -no-color -out="$(Build.ArtifactStagingDirectory)/storage-plan/storage.tfplan"
@@ -106,10 +85,6 @@ stages:
               ACCOUNT_NAME: '${{ parameters.storageAccountName }}'
               LOCATION: '${{ parameters.location }}'
               REPLICATION: '${{ parameters.replicationType }}'
-              BACKEND_RG: '${{ parameters.backendResourceGroup }}'
-              BACKEND_ACCOUNT: '${{ parameters.backendStorageAccount }}'
-              BACKEND_CONTAINER: '${{ parameters.backendContainer }}'
-              BACKEND_KEY: '${{ parameters.backendKey }}'
           - publish: $(Build.ArtifactStagingDirectory)/storage-plan
             artifact: storage-reviewed-plan
             displayName: Publish plan and provider lock file
@@ -169,23 +144,10 @@ stages:
                   export ARM_RESOURCE_PROVIDER_REGISTRATIONS=none ARM_USE_AZUREAD=true
                   export TF_VAR_subscription_id="$ARM_SUBSCRIPTION_ID" TF_IN_AUTOMATION=true
                   cd azure/storage/terraform/lab
-                  if [[ "$BACKEND_ACCOUNT" != none || "$BACKEND_RG" != none || "$BACKEND_CONTAINER" != none ]]; then
-                    [[ "$BACKEND_ACCOUNT" != none && "$BACKEND_RG" != none && "$BACKEND_CONTAINER" != none ]] || { echo 'Supply all three remote backend parameters'; exit 1; }
-                    printf 'terraform {
-                    backend "azurerm" {}
-                  }
-                  ' > backend.pipeline.tf
-                    terraform init -input=false -backend-config="resource_group_name=$BACKEND_RG" -backend-config="storage_account_name=$BACKEND_ACCOUNT" -backend-config="container_name=$BACKEND_CONTAINER" -backend-config="key=$BACKEND_KEY" -backend-config=use_azuread_auth=true -backend-config=use_oidc=true
-                  else
-                    [[ "$MODE" == plan ]] || { echo 'Apply requires an existing remote state backend'; exit 1; }
-                    terraform init -input=false
-                  fi
+                  terraform init -input=false
+                  [[ "$(az group exists -n rg-portfolio-storage-lab -o tsv)" == false ]] || { echo 'Lab exists; clean it up before a new deployment'; exit 1; }
                   terraform apply -input=false -no-color "$(Pipeline.Workspace)/storage-reviewed-plan/storage.tfplan"
                   account="$(terraform output -raw storage_account_name)"
                   az storage account show -g rg-portfolio-storage-lab -n "$account" --query '{name:name,provisioningState:provisioningState,publicNetworkAccess:publicNetworkAccess,allowSharedKeyAccess:allowSharedKeyAccess}' -o json
               env:
                 MODE: apply
-                BACKEND_RG: '${{ parameters.backendResourceGroup }}'
-                BACKEND_ACCOUNT: '${{ parameters.backendStorageAccount }}'
-                BACKEND_CONTAINER: '${{ parameters.backendContainer }}'
-                BACKEND_KEY: '${{ parameters.backendKey }}'

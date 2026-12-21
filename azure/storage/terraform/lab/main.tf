@@ -44,8 +44,10 @@ resource "azurerm_resource_group" "lab" {
   name     = var.resource_group_name
   location = var.location
   tags = {
-    environment = "lab"
-    project     = "cloud-automation-portfolio"
+    environment  = "lab"
+    project      = "cloud-automation-portfolio"
+    portfolioLab = "true"
+    labType      = "storage"
   }
 }
 
@@ -56,6 +58,31 @@ module "storage_account" {
   location            = azurerm_resource_group.lab.location
   replication_type    = var.replication_type
   tags                = azurerm_resource_group.lab.tags
+}
+
+locals {
+  subnet_id   = "/subscriptions/${var.subscription_id}/resourceGroups/rg-portfolio-network-lab/providers/Microsoft.Network/virtualNetworks/vnet-portfolio-lab/subnets/snet-private-endpoints"
+  dns_zone_id = "/subscriptions/${var.subscription_id}/resourceGroups/rg-portfolio-network-lab/providers/Microsoft.Network/privateDnsZones/privatelink.blob.core.windows.net"
+}
+
+resource "azurerm_private_endpoint" "blob" {
+  name                = "pe-${var.storage_account_name}-blob"
+  resource_group_name = azurerm_resource_group.lab.name
+  location            = "uksouth"
+  subnet_id           = local.subnet_id
+  tags                = azurerm_resource_group.lab.tags
+
+  private_service_connection {
+    name                           = "blob"
+    private_connection_resource_id = module.storage_account.id
+    subresource_names              = ["blob"]
+    is_manual_connection           = false
+  }
+
+  private_dns_zone_group {
+    name                 = "blob"
+    private_dns_zone_ids = [local.dns_zone_id]
+  }
 }
 
 output "storage_account_id" {

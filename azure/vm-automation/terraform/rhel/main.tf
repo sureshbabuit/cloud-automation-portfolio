@@ -30,26 +30,12 @@ resource "azurerm_resource_group" "lab" {
   tags     = { portfolioLab = "true" }
 }
 
-module "networking" {
-  source = "../../../networking/modules/vnet"
-
-  resource_group_name = azurerm_resource_group.lab.name
-  location            = azurerm_resource_group.lab.location
-  vnet_name           = "vnet-portfolio-vm-lab"
-  vnet_cidr           = "10.42.0.0/16"
-  subnet_name         = "workload"
-  subnet_cidr         = "10.42.1.0/24"
+locals {
+  shared_vm_subnet_id = "/subscriptions/${var.subscription_id}/resourceGroups/rg-portfolio-network-lab/providers/Microsoft.Network/virtualNetworks/vnet-portfolio-lab/subnets/snet-vm"
 }
 
-moved {
-  from = azurerm_virtual_network.lab
-  to   = module.networking.azurerm_virtual_network.lab
-}
 
-moved {
-  from = azurerm_subnet.vm
-  to   = module.networking.azurerm_subnet.vm
-}
+
 
 resource "azurerm_network_interface" "vm" {
   name                = "nic-portfolio-vm-lab"
@@ -58,7 +44,7 @@ resource "azurerm_network_interface" "vm" {
 
   ip_configuration {
     name                          = "internal"
-    subnet_id                     = module.networking.subnet_id
+    subnet_id                     = local.shared_vm_subnet_id
     private_ip_address_allocation = "Dynamic"
   }
 }

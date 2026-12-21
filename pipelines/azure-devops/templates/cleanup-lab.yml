@@ -1,0 +1,60 @@
+parameters:
+  - name: mode
+    type: string
+    values: [vm, storage, master]
+  - name: resourceGroup
+    type: string
+    default: ''
+  - name: deleteResources
+    type: boolean
+    default: false
+
+jobs:
+  - job: Preview
+    displayName: Preview approved lab resource groups
+    steps:
+      - checkout: self
+      - task: AzureCLI@2
+        inputs:
+          azureSubscription: azure-terraform-lab-wif
+          scriptType: bash
+          scriptLocation: inlineScript
+          inlineScript: |
+            set -euo pipefail
+            bash azure/networking/scripts/cleanup-lab.sh preview "$(Build.ArtifactStagingDirectory)/cleanup/manifest.tsv"
+        env:
+          CLEANUP_MODE: '${{ parameters.mode }}'
+          CLEANUP_GROUP: '${{ parameters.resourceGroup }}'
+      - publish: $(Build.ArtifactStagingDirectory)/cleanup
+        artifact: cleanup-preview
+  - ${{ if eq(parameters.deleteResources, true) }}:
+    - job: Approval
+      dependsOn: Preview
+      condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+      pool: server
+      timeoutInMinutes: 1440
+      steps:
+        - task: ManualValidation@0
+          timeoutInMinutes: 720
+          inputs:
+            notifyUsers: ''
+            instructions: Review the cleanup-preview manifest and Preview inventory. Approve only disposable lab groups.
+            onTimeout: reject
+    - job: Delete
+      dependsOn: Approval
+      condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+      steps:
+        - checkout: self
+        - download: current
+          artifact: cleanup-preview
+        - task: AzureCLI@2
+          inputs:
+            azureSubscription: azure-terraform-lab-wif
+            scriptType: bash
+            scriptLocation: inlineScript
+            inlineScript: |
+              set -euo pipefail
+              bash azure/networking/scripts/cleanup-lab.sh delete "$(Pipeline.Workspace)/cleanup-preview/manifest.tsv"
+          env:
+            CLEANUP_MODE: '${{ parameters.mode }}'
+            CLEANUP_GROUP: '${{ parameters.resourceGroup }}'

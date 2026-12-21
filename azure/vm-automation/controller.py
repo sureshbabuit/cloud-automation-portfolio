@@ -69,7 +69,7 @@ def inventory():
         configs = nic['ipConfigurations']
         require(len(configs) == 1 and not configs[0].get('publicIPAddress'), 'Expected a private NIC')
         subnet = configs[0]['subnet']['id'].lower()
-        require('/resourcegroups/' + GROUP + '/' in subnet and subnet.endswith('/subnets/workload'), 'Unexpected subnet')
+        require('/resourcegroups/rg-portfolio-network-lab/providers/microsoft.network/virtualnetworks/vnet-portfolio-lab/subnets/snet-vm' in subnet, 'Unexpected subnet')
         ip = str(ipaddress.IPv4Address(configs[0]['privateIPAddress']))
         machines[osname] = (ip, vm['osProfile']['computerName'].lower(), subnet)
     require(len({v[2] for v in machines.values()}) == 1, 'Expected a single shared subnet')
