@@ -1,0 +1,144 @@
+# Create-once, no-charge network baseline. No remote backend is provisioned.
+# Existing network groups are deliberately refused; inspect/import before future changes.
+trigger: none
+pr: none
+
+parameters:
+  - name: mode
+    type: string
+    default: plan
+    values: [plan, apply]
+  - name: expectedSubscriptionId
+    displayName: Expected Azure lab subscription ID
+    type: string
+    default: ''
+
+pool:
+  vmImage: ubuntu-24.04
+
+stages:
+  - stage: Plan
+    displayName: Validate and plan network baseline
+    jobs:
+      - job: TerraformPlan
+        steps:
+          - checkout: self
+            persistCredentials: false
+          - bash: |
+              set -euo pipefail
+              version=1.12.2
+              archive="terraform_${version}_linux_amd64.zip"
+              work="$(mktemp -d)"
+              trap 'rm -rf "$work"' EXIT
+              cd "$work"
+              base="https://releases.hashicorp.com/terraform/$version"
+              curl -fsSLO "$base/$archive"
+              curl -fsSLO "$base/terraform_${version}_SHA256SUMS"
+              grep " $archive$" "terraform_${version}_SHA256SUMS" | sha256sum -c --strict
+              mkdir -p "$(Agent.TempDirectory)/terraform-bin"
+              unzip -o "$archive" -d "$(Agent.TempDirectory)/terraform-bin"
+              echo "##vso[task.prependpath]$(Agent.TempDirectory)/terraform-bin"
+            displayName: Install Terraform
+          - task: AzureCLI@2
+            displayName: Validate and plan exactly six free baseline resources
+            inputs:
+              azureSubscription: azure-terraform-lab-wif
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true
+              inlineScript: |
+                set -euo pipefail
+                export ARM_USE_OIDC=true ARM_CLIENT_ID="$servicePrincipalId" ARM_TENANT_ID="$tenantId" ARM_OIDC_TOKEN="$idToken"
+                export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
+                test "$ARM_SUBSCRIPTION_ID" = "$EXPECTED_SUBSCRIPTION_ID"
+                export ARM_RESOURCE_PROVIDER_REGISTRATIONS=none TF_VAR_subscription_id="$ARM_SUBSCRIPTION_ID" TF_IN_AUTOMATION=true
+                cd azure/networking/terraform/lab
+                # Create-once lab: never plan against an untracked existing group.
+                test "$(az group exists -n rg-portfolio-network-lab -o tsv)" = false
+                terraform fmt -check
+                terraform init -input=false
+                terraform validate -no-color
+                mkdir -p "$(Build.ArtifactStagingDirectory)/network-plan"
+                plan="$(Build.ArtifactStagingDirectory)/network-plan/network.tfplan"
+                terraform plan -input=false -no-color -out="$plan"
+                terraform show -json "$plan" | jq -e '
+                  [.resource_changes[] | select(.mode == "managed")] as $r
+                  | ($r | length) == 6
+                  and ($r | all(.change.actions == ["create"]))
+                  and ([$r[].type] | sort) == (["azurerm_resource_group", "azurerm_virtual_network", "azurerm_subnet", "azurerm_subnet", "azurerm_subnet", "azurerm_subnet"] | sort)
+                ' >/dev/null
+                cp .terraform.lock.hcl "$(Build.ArtifactStagingDirectory)/network-plan/"
+                terraform show -no-color "$plan" > "$(Build.ArtifactStagingDirectory)/network-plan/plan.txt"
+            env:
+              EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
+          - publish: $(Build.ArtifactStagingDirectory)/network-plan
+            artifact: network-reviewed-plan
+  - ${{ if eq(parameters.mode, 'apply') }}:
+    - stage: Approve
+      dependsOn: Plan
+      condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+      jobs:
+        - job: Review
+          pool: server
+          timeoutInMinutes: 1440
+          steps:
+            - task: ManualValidation@0
+              timeoutInMinutes: 720
+              inputs:
+                notifyUsers: ''
+                instructions: Review plan.txt. Approve only six creates (RG, VNet, four subnets), zero changes and zero destroys. No billable add-ons.
+                onTimeout: reject
+    - stage: Apply
+      dependsOn: Approve
+      condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+      jobs:
+        - job: TerraformApply
+          steps:
+            - checkout: self
+              persistCredentials: false
+            - download: current
+              artifact: network-reviewed-plan
+            - bash: |
+                set -euo pipefail
+                version=1.12.2
+                archive="terraform_${version}_linux_amd64.zip"
+                work="$(mktemp -d)"
+                trap 'rm -rf "$work"' EXIT
+                cd "$work"
+                base="https://releases.hashicorp.com/terraform/$version"
+                curl -fsSLO "$base/$archive"
+                curl -fsSLO "$base/terraform_${version}_SHA256SUMS"
+                grep " $archive$" "terraform_${version}_SHA256SUMS" | sha256sum -c --strict
+                mkdir -p "$(Agent.TempDirectory)/terraform-bin"
+                unzip -o "$archive" -d "$(Agent.TempDirectory)/terraform-bin"
+                echo "##vso[task.prependpath]$(Agent.TempDirectory)/terraform-bin"
+              displayName: Install Terraform
+            - task: AzureCLI@2
+              displayName: Apply approved network plan and verify
+              inputs:
+                azureSubscription: azure-terraform-lab-wif
+                scriptType: bash
+                scriptLocation: inlineScript
+                addSpnToEnvironment: true
+                inlineScript: |
+                  set -euo pipefail
+                  export ARM_USE_OIDC=true ARM_CLIENT_ID="$servicePrincipalId" ARM_TENANT_ID="$tenantId" ARM_OIDC_TOKEN="$idToken"
+                  export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
+                  test "$ARM_SUBSCRIPTION_ID" = "$EXPECTED_SUBSCRIPTION_ID"
+                  export ARM_RESOURCE_PROVIDER_REGISTRATIONS=none TF_VAR_subscription_id="$ARM_SUBSCRIPTION_ID" TF_IN_AUTOMATION=true
+                  cd azure/networking/terraform/lab
+                  # Create-once lab: never plan against an untracked existing group.
+                  test "$(az group exists -n rg-portfolio-network-lab -o tsv)" = false
+                  cp "$(Pipeline.Workspace)/network-reviewed-plan/.terraform.lock.hcl" .terraform.lock.hcl
+                  terraform init -input=false -lockfile=readonly
+                  plan="$(Pipeline.Workspace)/network-reviewed-plan/network.tfplan"
+                  terraform show -json "$plan" | jq -e '
+                    [.resource_changes[] | select(.mode == "managed")] as $r
+                    | ($r | length) == 6
+                    and ($r | all(.change.actions == ["create"]))
+                    and ([$r[].type] | sort) == (["azurerm_resource_group", "azurerm_virtual_network", "azurerm_subnet", "azurerm_subnet", "azurerm_subnet", "azurerm_subnet"] | sort)
+                  ' >/dev/null
+                  terraform apply -input=false -no-color "$plan"
+                  az network vnet show -g rg-portfolio-network-lab -n vnet-portfolio-lab --query '{name:name,state:provisioningState,prefixes:addressSpace.addressPrefixes,subnets:subnets[].{name:name,prefix:addressPrefix}}' -o json
+              env:
+                EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
