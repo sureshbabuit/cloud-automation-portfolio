@@ -1,0 +1,112 @@
+# Preview/delete the fixed standalone network lab only. No Terraform state was retained.
+# Default is read-only plan. Deletion requires a manual run and explicit approval.
+trigger: none
+pr: none
+
+parameters:
+  - name: mode
+    type: string
+    default: plan
+    values: [plan, delete]
+  - name: expectedSubscriptionId
+    displayName: Expected Azure lab subscription ID
+    type: string
+    default: 'enter-lab-subscription-id'
+
+pool:
+  vmImage: ubuntu-24.04
+
+jobs:
+  - job: Preview
+    displayName: Plan network deletion (read only)
+    steps:
+      - checkout: none
+      - task: AzureCLI@2
+        name: Inspect
+        inputs:
+          azureSubscription: azure-terraform-lab-wif
+          scriptType: bash
+          scriptLocation: inlineScript
+          inlineScript: |
+            set -euo pipefail
+            rg=rg-portfolio-network-lab
+            vnet=vnet-portfolio-lab
+            subscription=$(az account show --query id -o tsv)
+            [[ "$subscription" == "$EXPECTED_SUBSCRIPTION_ID" ]] || { echo 'Subscription mismatch'; exit 1; }
+            group=$(az group show -n "$rg" -o json)
+            jq -e '.tags.portfolioLab == "true" and .tags.project == "cloud-automation-portfolio" and .tags.environment == "lab" and .tags.labType == "network" and .location == "uksouth"' <<< "$group" >/dev/null
+            inventory=$(az resource list -g "$rg" -o json)
+            network=$(az network vnet show -g "$rg" -n "$vnet" -o json)
+            network_id=$(jq -r '.id' <<< "$network")
+            jq -e --arg id "$network_id" 'length >= 1 and any(.[]; .id == $id) and all(.[]; .id == $id or (.id | startswith($id + "/subnets/")))' <<< "$inventory" >/dev/null
+            jq -e '
+              .addressSpace.addressPrefixes == ["10.10.0.0/16"] and
+              ([.subnets[] | {name, prefix: .addressPrefix}] | sort_by(.name)) ==
+                ([{name:"snet-vm",prefix:"10.10.1.0/24"},{name:"snet-private-endpoints",prefix:"10.10.2.0/24"},{name:"snet-sql-mi",prefix:"10.10.3.0/24"},{name:"snet-aks",prefix:"10.10.16.0/20"}] | sort_by(.name)) and
+              ((.virtualNetworkPeerings // []) | length) == 0 and
+              all(.subnets[]; ((.ipConfigurations // []) | length) == 0 and ((.privateEndpoints // []) | length) == 0 and ((.serviceAssociationLinks // []) | length) == 0 and ((.resourceNavigationLinks // []) | length) == 0)
+            ' <<< "$network" >/dev/null
+            fingerprint=$(printf '%s\n' "$group" "$inventory" "$network" | jq -cS -s '.[0:1] + [(.[1] | sort_by(.id)), .[2]]' | sha256sum | cut -d ' ' -f 1)
+            echo 'Verified standalone network baseline:'
+            jq -r '.id' <<< "$group"
+            jq -r '.id, (.subnets[] | "  " + .name + " " + .addressPrefix)' <<< "$network"
+            echo "##vso[task.setvariable variable=digest;isOutput=true]$fingerprint"
+            echo 'Plan: remove the resource group, VNet and four subnets. No changes made.'
+        env:
+          EXPECTED_SUBSCRIPTION_ID: ${{ parameters.expectedSubscriptionId }}
+
+  - ${{ if eq(parameters.mode, 'delete') }}:
+    - job: Approve
+      dependsOn: Preview
+      condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+      pool: server
+      timeoutInMinutes: 1440
+      steps:
+        - task: ManualValidation@0
+          timeoutInMinutes: 720
+          inputs:
+            notifyUsers: ''
+            instructions: Review Preview logs. Approve permanent removal of rg-portfolio-network-lab and its standalone network only.
+            onTimeout: reject
+    - job: Delete
+      dependsOn: [Preview, Approve]
+      condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+      variables:
+        reviewedDigest: $[ dependencies.Preview.outputs['Inspect.digest'] ]
+      steps:
+        - checkout: none
+        - task: AzureCLI@2
+          inputs:
+            azureSubscription: azure-terraform-lab-wif
+            scriptType: bash
+            scriptLocation: inlineScript
+            inlineScript: |
+              set -euo pipefail
+              rg=rg-portfolio-network-lab
+              vnet=vnet-portfolio-lab
+              subscription=$(az account show --query id -o tsv)
+              [[ "$subscription" == "$EXPECTED_SUBSCRIPTION_ID" ]] || { echo 'Subscription mismatch'; exit 1; }
+              group=$(az group show -n "$rg" -o json)
+              jq -e '.tags.portfolioLab == "true" and .tags.project == "cloud-automation-portfolio" and .tags.environment == "lab" and .tags.labType == "network" and .location == "uksouth"' <<< "$group" >/dev/null
+              inventory=$(az resource list -g "$rg" -o json)
+              network=$(az network vnet show -g "$rg" -n "$vnet" -o json)
+              network_id=$(jq -r '.id' <<< "$network")
+              jq -e --arg id "$network_id" 'length >= 1 and any(.[]; .id == $id) and all(.[]; .id == $id or (.id | startswith($id + "/subnets/")))' <<< "$inventory" >/dev/null
+              jq -e '
+                .addressSpace.addressPrefixes == ["10.10.0.0/16"] and
+                ([.subnets[] | {name, prefix: .addressPrefix}] | sort_by(.name)) ==
+                  ([{name:"snet-vm",prefix:"10.10.1.0/24"},{name:"snet-private-endpoints",prefix:"10.10.2.0/24"},{name:"snet-sql-mi",prefix:"10.10.3.0/24"},{name:"snet-aks",prefix:"10.10.16.0/20"}] | sort_by(.name)) and
+                ((.virtualNetworkPeerings // []) | length) == 0 and
+                all(.subnets[]; ((.ipConfigurations // []) | length) == 0 and ((.privateEndpoints // []) | length) == 0 and ((.serviceAssociationLinks // []) | length) == 0 and ((.resourceNavigationLinks // []) | length) == 0)
+              ' <<< "$network" >/dev/null
+              fingerprint=$(printf '%s\n' "$group" "$inventory" "$network" | jq -cS -s '.[0:1] + [(.[1] | sort_by(.id)), .[2]]' | sha256sum | cut -d ' ' -f 1)
+              echo 'Verified standalone network baseline:'
+              jq -r '.id' <<< "$group"
+              jq -r '.id, (.subnets[] | "  " + .name + " " + .addressPrefix)' <<< "$network"
+              [[ "$fingerprint" == "$REVIEWED_DIGEST" ]] || { echo 'Inventory changed; run a fresh plan'; exit 1; }
+              az group delete --name "$rg" --yes
+              [[ "$(az group exists --name "$rg" -o tsv)" == false ]]
+              echo 'Standalone networking lab deleted.'
+          env:
+            EXPECTED_SUBSCRIPTION_ID: ${{ parameters.expectedSubscriptionId }}
+            REVIEWED_DIGEST: $(reviewedDigest)
