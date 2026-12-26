@@ -1,0 +1,170 @@
+trigger: none
+pr: none
+parameters:
+- name: mode
+  type: string
+  default: validate
+  values: [validate, plan, apply]
+- name: expectedSubscriptionId
+  type: string
+  default: ''
+- name: entraAdminObjectId
+  type: string
+  default: ''
+- name: entraAdminLogin
+  type: string
+  default: ''
+pool:
+  vmImage: ubuntu-24.04
+stages:
+- stage: Validate
+  jobs:
+  - job: TerraformValidate
+    steps:
+    - checkout: self
+      persistCredentials: false
+    - bash: |
+        set -euo pipefail
+        version=1.12.2
+        archive="terraform_${version}_linux_amd64.zip"
+        work="$(mktemp -d)"
+        trap 'rm -rf "$work"' EXIT
+        cd "$work"
+        base="https://releases.hashicorp.com/terraform/$version"
+        curl -fsSLO "$base/$archive"
+        curl -fsSLO "$base/terraform_${version}_SHA256SUMS"
+        grep " $archive$" "terraform_${version}_SHA256SUMS" | sha256sum -c --strict
+        mkdir -p "$(Agent.TempDirectory)/terraform-bin"
+        unzip -o "$archive" -d "$(Agent.TempDirectory)/terraform-bin"
+        echo "##vso[task.prependpath]$(Agent.TempDirectory)/terraform-bin"
+      displayName: Install Terraform
+    - bash: |
+        set -euo pipefail
+        cd azure/sql-automation/terraform/lab
+        terraform fmt -check
+        terraform init -backend=false -input=false
+        terraform validate -no-color
+      displayName: Validate SQL configuration
+- ${{ if ne(parameters.mode, 'validate') }}:
+  - stage: Plan
+    dependsOn: Validate
+    jobs:
+    - job: TerraformPlan
+      steps:
+      - checkout: self
+        persistCredentials: false
+      - bash: |
+          set -euo pipefail
+          version=1.12.2
+          archive="terraform_${version}_linux_amd64.zip"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          base="https://releases.hashicorp.com/terraform/$version"
+          curl -fsSLO "$base/$archive"
+          curl -fsSLO "$base/terraform_${version}_SHA256SUMS"
+          grep " $archive$" "terraform_${version}_SHA256SUMS" | sha256sum -c --strict
+          mkdir -p "$(Agent.TempDirectory)/terraform-bin"
+          unzip -o "$archive" -d "$(Agent.TempDirectory)/terraform-bin"
+          echo "##vso[task.prependpath]$(Agent.TempDirectory)/terraform-bin"
+        displayName: Install Terraform
+      - task: AzureCLI@2
+        displayName: Plan isolated private SQL database
+        inputs:
+          azureSubscription: azure-terraform-lab-wif
+          scriptType: bash
+          scriptLocation: inlineScript
+          addSpnToEnvironment: true
+          inlineScript: |
+            set -euo pipefail
+            export ARM_USE_OIDC=true ARM_CLIENT_ID="$servicePrincipalId" ARM_TENANT_ID="$tenantId" ARM_OIDC_TOKEN="$idToken"
+            export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
+            test "$ARM_SUBSCRIPTION_ID" = "$EXPECTED_SUBSCRIPTION_ID"
+            test -n "$TF_VAR_entra_admin_object_id" && test -n "$TF_VAR_entra_admin_login"
+            export TF_VAR_subscription_id="$ARM_SUBSCRIPTION_ID" TF_VAR_lab_id="$(Build.BuildId)" TF_IN_AUTOMATION=true
+            test "$(az group exists -n rg-portfolio-sql-lab-$(Build.BuildId) -o tsv)" = false
+            az network vnet subnet show -g rg-portfolio-network-lab --vnet-name vnet-portfolio-lab -n snet-private-endpoints --query id -o tsv >/dev/null
+            cd azure/sql-automation/terraform/lab
+            terraform init -input=false
+            mkdir -p "$(Build.ArtifactStagingDirectory)/sql-plan"
+            plan="$(Build.ArtifactStagingDirectory)/sql-plan/sql.tfplan"
+            terraform plan -input=false -no-color -out="$plan"
+            terraform show -json "$plan" | jq -e '[.resource_changes[] | select(.mode == "managed")] as $r | ($r | length) == 6 and ($r | all(.change.actions == ["create"]))' >/dev/null
+            cp .terraform.lock.hcl "$(Build.ArtifactStagingDirectory)/sql-plan/"
+            terraform show -no-color "$plan" > "$(Build.ArtifactStagingDirectory)/sql-plan/plan.txt"
+        env:
+          EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
+          TF_VAR_entra_admin_object_id: '${{ parameters.entraAdminObjectId }}'
+          TF_VAR_entra_admin_login: '${{ parameters.entraAdminLogin }}'
+      - publish: $(Build.ArtifactStagingDirectory)/sql-plan
+        artifact: sql-reviewed-plan
+- ${{ if eq(parameters.mode, 'apply') }}:
+  - stage: Approve
+    dependsOn: Plan
+    condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+    jobs:
+    - job: Review
+      pool: server
+      timeoutInMinutes: 1440
+      steps:
+      - task: ManualValidation@0
+        timeoutInMinutes: 720
+        inputs:
+          notifyUsers: ''
+          instructions: Review six creates, private networking, Entra administrator and recurring SQL, private endpoint and DNS charges. Reject any unexpected changes.
+          onTimeout: reject
+  - stage: Apply
+    dependsOn: Approve
+    condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+    jobs:
+    - job: TerraformApply
+      steps:
+      - checkout: self
+        persistCredentials: false
+      - download: current
+        artifact: sql-reviewed-plan
+      - bash: |
+          set -euo pipefail
+          version=1.12.2
+          archive="terraform_${version}_linux_amd64.zip"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cd "$work"
+          base="https://releases.hashicorp.com/terraform/$version"
+          curl -fsSLO "$base/$archive"
+          curl -fsSLO "$base/terraform_${version}_SHA256SUMS"
+          grep " $archive$" "terraform_${version}_SHA256SUMS" | sha256sum -c --strict
+          mkdir -p "$(Agent.TempDirectory)/terraform-bin"
+          unzip -o "$archive" -d "$(Agent.TempDirectory)/terraform-bin"
+          echo "##vso[task.prependpath]$(Agent.TempDirectory)/terraform-bin"
+        displayName: Install Terraform
+      - task: AzureCLI@2
+        displayName: Apply approved SQL plan and inspect deployment
+        inputs:
+          azureSubscription: azure-terraform-lab-wif
+          scriptType: bash
+          scriptLocation: inlineScript
+          addSpnToEnvironment: true
+          inlineScript: |
+            set -euo pipefail
+            export ARM_USE_OIDC=true ARM_CLIENT_ID="$servicePrincipalId" ARM_TENANT_ID="$tenantId" ARM_OIDC_TOKEN="$idToken"
+            export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
+            test "$ARM_SUBSCRIPTION_ID" = "$EXPECTED_SUBSCRIPTION_ID"
+            export TF_VAR_subscription_id="$ARM_SUBSCRIPTION_ID" TF_VAR_lab_id="$(Build.BuildId)" TF_IN_AUTOMATION=true
+            rg="rg-portfolio-sql-lab-$(Build.BuildId)"
+            test "$(az group exists -n "$rg" -o tsv)" = false
+            cd azure/sql-automation/terraform/lab
+            cp "$(Pipeline.Workspace)/sql-reviewed-plan/.terraform.lock.hcl" .terraform.lock.hcl
+            terraform init -input=false -lockfile=readonly
+            plan="$(Pipeline.Workspace)/sql-reviewed-plan/sql.tfplan"
+            terraform show -json "$plan" | jq -e '[.resource_changes[] | select(.mode == "managed")] as $r | ($r | length) == 6 and ($r | all(.change.actions == ["create"]))' >/dev/null
+            mkdir -p "$(Build.ArtifactStagingDirectory)/sql-state"
+            trap 'if test -s terraform.tfstate; then cp terraform.tfstate "$(Build.ArtifactStagingDirectory)/sql-state/"; fi' EXIT
+            terraform apply -input=false -no-color "$plan"
+            az sql server list -g "$rg" --query '[].{name:name,publicNetworkAccess:publicNetworkAccess,fullyQualifiedDomainName:fullyQualifiedDomainName}' -o json
+            az resource list -g "$rg" --query '[].{name:name,type:type}' -o table
+        env:
+          EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
+      - publish: $(Build.ArtifactStagingDirectory)/sql-state
+        artifact: sql-state
+        condition: succeededOrFailed()
