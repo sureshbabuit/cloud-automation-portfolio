@@ -23,21 +23,7 @@ stages:
     steps:
     - checkout: self
       persistCredentials: false
-    - bash: |
-        set -euo pipefail
-        version=1.12.2
-        archive="terraform_${version}_linux_amd64.zip"
-        work="$(mktemp -d)"
-        trap 'rm -rf "$work"' EXIT
-        cd "$work"
-        base="https://releases.hashicorp.com/terraform/$version"
-        curl -fsSLO "$base/$archive"
-        curl -fsSLO "$base/terraform_${version}_SHA256SUMS"
-        grep " $archive$" "terraform_${version}_SHA256SUMS" | sha256sum -c --strict
-        mkdir -p "$(Agent.TempDirectory)/terraform-bin"
-        unzip -o "$archive" -d "$(Agent.TempDirectory)/terraform-bin"
-        echo "##vso[task.prependpath]$(Agent.TempDirectory)/terraform-bin"
-      displayName: Install Terraform
+    - template: templates/install-terraform.yml
     - bash: |
         set -euo pipefail
         cd azure/sql-automation/terraform/lab
@@ -53,21 +39,7 @@ stages:
       steps:
       - checkout: self
         persistCredentials: false
-      - bash: |
-          set -euo pipefail
-          version=1.12.2
-          archive="terraform_${version}_linux_amd64.zip"
-          work="$(mktemp -d)"
-          trap 'rm -rf "$work"' EXIT
-          cd "$work"
-          base="https://releases.hashicorp.com/terraform/$version"
-          curl -fsSLO "$base/$archive"
-          curl -fsSLO "$base/terraform_${version}_SHA256SUMS"
-          grep " $archive$" "terraform_${version}_SHA256SUMS" | sha256sum -c --strict
-          mkdir -p "$(Agent.TempDirectory)/terraform-bin"
-          unzip -o "$archive" -d "$(Agent.TempDirectory)/terraform-bin"
-          echo "##vso[task.prependpath]$(Agent.TempDirectory)/terraform-bin"
-        displayName: Install Terraform
+      - template: templates/install-terraform.yml
       - task: AzureCLI@2
         displayName: Plan isolated SQL database and dedicated network
         inputs:
@@ -123,21 +95,7 @@ stages:
         persistCredentials: false
       - download: current
         artifact: sql-reviewed-plan
-      - bash: |
-          set -euo pipefail
-          version=1.12.2
-          archive="terraform_${version}_linux_amd64.zip"
-          work="$(mktemp -d)"
-          trap 'rm -rf "$work"' EXIT
-          cd "$work"
-          base="https://releases.hashicorp.com/terraform/$version"
-          curl -fsSLO "$base/$archive"
-          curl -fsSLO "$base/terraform_${version}_SHA256SUMS"
-          grep " $archive$" "terraform_${version}_SHA256SUMS" | sha256sum -c --strict
-          mkdir -p "$(Agent.TempDirectory)/terraform-bin"
-          unzip -o "$archive" -d "$(Agent.TempDirectory)/terraform-bin"
-          echo "##vso[task.prependpath]$(Agent.TempDirectory)/terraform-bin"
-        displayName: Install Terraform
+      - template: templates/install-terraform.yml
       - task: AzureCLI@2
         displayName: Apply approved SQL plan and inspect deployment
         inputs:
