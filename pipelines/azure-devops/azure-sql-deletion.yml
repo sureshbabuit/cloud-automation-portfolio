@@ -1,0 +1,73 @@
+trigger: none
+pr: none
+parameters:
+- name: mode
+  type: string
+  default: preview
+  values: [preview, delete]
+- name: expectedSubscriptionId
+  type: string
+  default: ''
+- name: labId
+  type: string
+  default: ''
+pool:
+  vmImage: ubuntu-24.04
+stages:
+- stage: Preview
+  jobs:
+  - job: VerifyTarget
+    steps:
+    - task: AzureCLI@2
+      inputs:
+        azureSubscription: azure-terraform-lab-wif
+        scriptType: bash
+        scriptLocation: inlineScript
+        inlineScript: |
+          set -euo pipefail
+          test "$(az account show --query id -o tsv)" = "$EXPECTED_SUBSCRIPTION_ID"
+          [[ "$LAB_ID" =~ ^[0-9]{1,12}$ ]]
+          rg="rg-portfolio-sql-lab-$LAB_ID"
+          az group show -n "$rg" -o json | jq -e '.tags.portfolioLab == "true" and .tags.project == "cloud-automation-portfolio" and .tags.environment == "lab" and .tags.labType == "sql"' >/dev/null
+          az resource list -g "$rg" --query '[].{name:name,type:type}' -o table
+      env:
+        EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
+        LAB_ID: '${{ parameters.labId }}'
+- ${{ if eq(parameters.mode, 'delete') }}:
+  - stage: Approve
+    dependsOn: Preview
+    condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+    jobs:
+    - job: Review
+      pool: server
+      timeoutInMinutes: 1440
+      steps:
+      - task: ManualValidation@0
+        timeoutInMinutes: 720
+        inputs:
+          notifyUsers: ''
+          instructions: Review the SQL resource inventory. Deletion permanently removes the lab database and its dedicated private endpoint and DNS zone. Never approve a shared network or non-lab resource group.
+          onTimeout: reject
+  - stage: Delete
+    dependsOn: Approve
+    condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+    jobs:
+    - job: DeleteLab
+      steps:
+      - task: AzureCLI@2
+        inputs:
+          azureSubscription: azure-terraform-lab-wif
+          scriptType: bash
+          scriptLocation: inlineScript
+          inlineScript: |
+            set -euo pipefail
+            test "$(az account show --query id -o tsv)" = "$EXPECTED_SUBSCRIPTION_ID"
+            [[ "$LAB_ID" =~ ^[0-9]{1,12}$ ]]
+            rg="rg-portfolio-sql-lab-$LAB_ID"
+            az group show -n "$rg" -o json | jq -e '.tags.portfolioLab == "true" and .tags.project == "cloud-automation-portfolio" and .tags.environment == "lab" and .tags.labType == "sql"' >/dev/null
+            az resource list -g "$rg" -o json | jq -e 'all(.[]; (.type | ascii_downcase) as $t | ["microsoft.sql/servers", "microsoft.sql/servers/databases", "microsoft.network/privateendpoints", "microsoft.network/networkinterfaces", "microsoft.network/privatednszones", "microsoft.network/privatednszones/virtualnetworklinks"] | index($t) != null)' >/dev/null
+            az group delete -n "$rg" --yes
+            test "$(az group exists -n "$rg" -o tsv)" = false
+        env:
+          EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
+          LAB_ID: '${{ parameters.labId }}'
