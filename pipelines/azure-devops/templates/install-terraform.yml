@@ -1,0 +1,16 @@
+steps:
+  - bash: |
+      set -euo pipefail
+      version=1.12.2
+      archive="terraform_${version}_linux_amd64.zip"
+      work="$(mktemp -d)"
+      trap 'rm -rf "$work"' EXIT
+      cd "$work"
+      base="https://releases.hashicorp.com/terraform/$version"
+      curl -fsSLO "$base/$archive"
+      curl -fsSLO "$base/terraform_${version}_SHA256SUMS"
+      grep " $archive$" "terraform_${version}_SHA256SUMS" | sha256sum -c --strict
+      mkdir -p "$(Agent.TempDirectory)/terraform-bin"
+      unzip -o "$archive" -d "$(Agent.TempDirectory)/terraform-bin"
+      echo "##vso[task.prependpath]$(Agent.TempDirectory)/terraform-bin"
+    displayName: Install Terraform
