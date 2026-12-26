@@ -46,7 +46,7 @@ stages:
         timeoutInMinutes: 720
         inputs:
           notifyUsers: ''
-          instructions: Review the SQL resource inventory. Deletion permanently removes the lab database and its dedicated private endpoint and DNS zone. Never approve a shared network or non-lab resource group.
+          instructions: Review the SQL resource inventory. Deletion permanently removes the lab database and its dedicated VNet, subnets, private endpoint and DNS zone. Never approve a shared network or non-lab resource group.
           onTimeout: reject
   - stage: Delete
     dependsOn: Approve
@@ -65,7 +65,7 @@ stages:
             [[ "$LAB_ID" =~ ^[0-9]{1,12}$ ]]
             rg="rg-portfolio-sql-lab-$LAB_ID"
             az group show -n "$rg" -o json | jq -e '.tags.portfolioLab == "true" and .tags.project == "cloud-automation-portfolio" and .tags.environment == "lab" and .tags.labType == "sql"' >/dev/null
-            az resource list -g "$rg" -o json | jq -e 'all(.[]; (.type | ascii_downcase) as $t | ["microsoft.sql/servers", "microsoft.sql/servers/databases", "microsoft.network/privateendpoints", "microsoft.network/networkinterfaces", "microsoft.network/privatednszones", "microsoft.network/privatednszones/virtualnetworklinks"] | index($t) != null)' >/dev/null
+            az resource list -g "$rg" -o json | jq -e 'all(.[]; (.type | ascii_downcase) as $t | ["microsoft.sql/servers", "microsoft.sql/servers/databases", "microsoft.network/virtualnetworks", "microsoft.network/virtualnetworks/subnets", "microsoft.network/privateendpoints", "microsoft.network/networkinterfaces", "microsoft.network/privatednszones", "microsoft.network/privatednszones/virtualnetworklinks"] | index($t) != null)' >/dev/null
             az group delete -n "$rg" --yes
             test "$(az group exists -n "$rg" -o tsv)" = false
         env:
