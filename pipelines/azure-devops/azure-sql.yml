@@ -69,7 +69,7 @@ stages:
           echo "##vso[task.prependpath]$(Agent.TempDirectory)/terraform-bin"
         displayName: Install Terraform
       - task: AzureCLI@2
-        displayName: Plan isolated private SQL database
+        displayName: Plan isolated SQL database and dedicated network
         inputs:
           azureSubscription: azure-terraform-lab-wif
           scriptType: bash
@@ -83,13 +83,13 @@ stages:
             test -n "$TF_VAR_entra_admin_object_id" && test -n "$TF_VAR_entra_admin_login"
             export TF_VAR_subscription_id="$ARM_SUBSCRIPTION_ID" TF_VAR_lab_id="$(Build.BuildId)" TF_IN_AUTOMATION=true
             test "$(az group exists -n rg-portfolio-sql-lab-$(Build.BuildId) -o tsv)" = false
-            az network vnet subnet show -g rg-portfolio-network-lab --vnet-name vnet-portfolio-lab -n snet-private-endpoints --query id -o tsv >/dev/null
+
             cd azure/sql-automation/terraform/lab
             terraform init -input=false
             mkdir -p "$(Build.ArtifactStagingDirectory)/sql-plan"
             plan="$(Build.ArtifactStagingDirectory)/sql-plan/sql.tfplan"
             terraform plan -input=false -no-color -out="$plan"
-            terraform show -json "$plan" | jq -e '[.resource_changes[] | select(.mode == "managed")] as $r | ($r | length) == 6 and ($r | all(.change.actions == ["create"]))' >/dev/null
+            terraform show -json "$plan" | jq -e '[.resource_changes[] | select(.mode == "managed")] as $r | ($r | length) == 9 and ($r | all(.change.actions == ["create"])) and ([$r[].type] | sort) == (["azurerm_resource_group", "azurerm_virtual_network", "azurerm_subnet", "azurerm_subnet", "azurerm_mssql_server", "azurerm_mssql_database", "azurerm_private_dns_zone", "azurerm_private_dns_zone_virtual_network_link", "azurerm_private_endpoint"] | sort)' >/dev/null
             cp .terraform.lock.hcl "$(Build.ArtifactStagingDirectory)/sql-plan/"
             terraform show -no-color "$plan" > "$(Build.ArtifactStagingDirectory)/sql-plan/plan.txt"
         env:
@@ -111,7 +111,7 @@ stages:
         timeoutInMinutes: 720
         inputs:
           notifyUsers: ''
-          instructions: Review six creates, private networking, Entra administrator and recurring SQL, private endpoint and DNS charges. Reject any unexpected changes.
+          instructions: Review nine creates including dedicated SQL VNet and two subnets, private networking, Entra administrator and recurring SQL, private endpoint and DNS charges. Reject any unexpected changes.
           onTimeout: reject
   - stage: Apply
     dependsOn: Approve
@@ -157,7 +157,7 @@ stages:
             cp "$(Pipeline.Workspace)/sql-reviewed-plan/.terraform.lock.hcl" .terraform.lock.hcl
             terraform init -input=false -lockfile=readonly
             plan="$(Pipeline.Workspace)/sql-reviewed-plan/sql.tfplan"
-            terraform show -json "$plan" | jq -e '[.resource_changes[] | select(.mode == "managed")] as $r | ($r | length) == 6 and ($r | all(.change.actions == ["create"]))' >/dev/null
+            terraform show -json "$plan" | jq -e '[.resource_changes[] | select(.mode == "managed")] as $r | ($r | length) == 9 and ($r | all(.change.actions == ["create"])) and ([$r[].type] | sort) == (["azurerm_resource_group", "azurerm_virtual_network", "azurerm_subnet", "azurerm_subnet", "azurerm_mssql_server", "azurerm_mssql_database", "azurerm_private_dns_zone", "azurerm_private_dns_zone_virtual_network_link", "azurerm_private_endpoint"] | sort)' >/dev/null
             mkdir -p "$(Build.ArtifactStagingDirectory)/sql-state"
             trap 'if test -s terraform.tfstate; then cp terraform.tfstate "$(Build.ArtifactStagingDirectory)/sql-state/"; fi' EXIT
             terraform apply -input=false -no-color "$plan"
