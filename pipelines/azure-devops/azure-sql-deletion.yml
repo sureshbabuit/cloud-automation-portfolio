@@ -1,6 +1,11 @@
 trigger: none
 pr: none
 parameters:
+- name: sqlType
+  displayName: SQL deployment type
+  type: string
+  default: database
+  values: [database, managed-instance]
 - name: mode
   type: string
   default: preview
@@ -25,12 +30,23 @@ stages:
         scriptLocation: inlineScript
         inlineScript: |
           set -euo pipefail
-          test "$(az account show --query id -o tsv)" = "$EXPECTED_SUBSCRIPTION_ID"
+          sub="$(az account show --query id -o tsv)"
+          test "$sub" = "$EXPECTED_SUBSCRIPTION_ID"
           [[ "$LAB_ID" =~ ^[0-9]{1,12}$ ]]
-          rg="rg-portfolio-sql-lab-$LAB_ID"
-          az group show -n "$rg" -o json | jq -e '.tags.portfolioLab == "true" and .tags.project == "cloud-automation-portfolio" and .tags.environment == "lab" and .tags.labType == "sql"' >/dev/null
+          if [ "$SQL_TYPE" = managed-instance ]; then
+            rg="rg-portfolio-sql-mi-lab-$LAB_ID"
+            lab_type=sql-mi
+            allowed='["microsoft.sql/managedinstances","microsoft.sql/managedinstances/databases","microsoft.network/virtualnetworks","microsoft.network/virtualnetworks/subnets","microsoft.network/networksecuritygroups","microsoft.network/routetables"]'
+          else
+            rg="rg-portfolio-sql-lab-$LAB_ID"
+            lab_type=sql
+            allowed='["microsoft.sql/servers","microsoft.sql/servers/databases","microsoft.network/virtualnetworks","microsoft.network/virtualnetworks/subnets","microsoft.network/privateendpoints","microsoft.network/networkinterfaces","microsoft.network/privatednszones","microsoft.network/privatednszones/virtualnetworklinks"]'
+          fi
+          az group show -n "$rg" -o json | jq -e --arg lab "$lab_type" '.tags.portfolioLab == "true" and .tags.project == "cloud-automation-portfolio" and .tags.environment == "lab" and .tags.labType == $lab' >/dev/null
+          az resource list -g "$rg" -o json | jq -e --argjson allowed "$allowed" 'all(.[]; (.type | ascii_downcase) as $t | $allowed | index($t) != null)' >/dev/null
           az resource list -g "$rg" --query '[].{name:name,type:type}' -o table
       env:
+        SQL_TYPE: '${{ parameters.sqlType }}'
         EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
         LAB_ID: '${{ parameters.labId }}'
 - ${{ if eq(parameters.mode, 'delete') }}:
@@ -46,13 +62,14 @@ stages:
         timeoutInMinutes: 720
         inputs:
           notifyUsers: ''
-          instructions: Review the SQL resource inventory. Deletion permanently removes the lab database and its dedicated VNet, subnets, private endpoint and DNS zone. Never approve a shared network or non-lab resource group.
+          instructions: Review the exact SQL workload and resource inventory. Deletion permanently removes the selected lab, including all databases and its dedicated VNet. Never approve a shared network or non-lab group.
           onTimeout: reject
   - stage: Delete
     dependsOn: Approve
     condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
     jobs:
     - job: DeleteLab
+      timeoutInMinutes: 180
       steps:
       - task: AzureCLI@2
         inputs:
@@ -61,13 +78,33 @@ stages:
           scriptLocation: inlineScript
           inlineScript: |
             set -euo pipefail
-            test "$(az account show --query id -o tsv)" = "$EXPECTED_SUBSCRIPTION_ID"
+            sub="$(az account show --query id -o tsv)"
+            test "$sub" = "$EXPECTED_SUBSCRIPTION_ID"
             [[ "$LAB_ID" =~ ^[0-9]{1,12}$ ]]
-            rg="rg-portfolio-sql-lab-$LAB_ID"
-            az group show -n "$rg" -o json | jq -e '.tags.portfolioLab == "true" and .tags.project == "cloud-automation-portfolio" and .tags.environment == "lab" and .tags.labType == "sql"' >/dev/null
-            az resource list -g "$rg" -o json | jq -e 'all(.[]; (.type | ascii_downcase) as $t | ["microsoft.sql/servers", "microsoft.sql/servers/databases", "microsoft.network/virtualnetworks", "microsoft.network/virtualnetworks/subnets", "microsoft.network/privateendpoints", "microsoft.network/networkinterfaces", "microsoft.network/privatednszones", "microsoft.network/privatednszones/virtualnetworklinks"] | index($t) != null)' >/dev/null
+            if [ "$SQL_TYPE" = managed-instance ]; then
+              rg="rg-portfolio-sql-mi-lab-$LAB_ID"
+              lab_type=sql-mi
+              allowed='["microsoft.sql/managedinstances","microsoft.sql/managedinstances/databases","microsoft.network/virtualnetworks","microsoft.network/virtualnetworks/subnets","microsoft.network/networksecuritygroups","microsoft.network/routetables"]'
+            else
+              rg="rg-portfolio-sql-lab-$LAB_ID"
+              lab_type=sql
+              allowed='["microsoft.sql/servers","microsoft.sql/servers/databases","microsoft.network/virtualnetworks","microsoft.network/virtualnetworks/subnets","microsoft.network/privateendpoints","microsoft.network/networkinterfaces","microsoft.network/privatednszones","microsoft.network/privatednszones/virtualnetworklinks"]'
+            fi
+            az group show -n "$rg" -o json | jq -e --arg lab "$lab_type" '.tags.portfolioLab == "true" and .tags.project == "cloud-automation-portfolio" and .tags.environment == "lab" and .tags.labType == $lab' >/dev/null
+            az resource list -g "$rg" -o json | jq -e --argjson allowed "$allowed" 'all(.[]; (.type | ascii_downcase) as $t | $allowed | index($t) != null)' >/dev/null
+            az resource list -g "$rg" --query '[].{name:name,type:type}' -o table
+            if [ "$SQL_TYPE" = managed-instance ]; then
+              # Delete MI before its delegated network; Azure manages the subnet policy.
+              expected="mi-portfolio-$(printf '%s' "$sub" | sha256sum | cut -c1-8)-$LAB_ID"
+              az sql mi list -g "$rg" -o json | jq -e --arg name "$expected" 'all(.[]; .name == $name)' >/dev/null
+              if [ "$(az sql mi list -g "$rg" --query 'length(@)' -o tsv)" != 0 ]; then
+                az sql mi delete -g "$rg" -n "$expected" --yes
+              fi
+              test "$(az sql mi list -g "$rg" --query 'length(@)' -o tsv)" = 0
+            fi
             az group delete -n "$rg" --yes
             test "$(az group exists -n "$rg" -o tsv)" = false
         env:
+          SQL_TYPE: '${{ parameters.sqlType }}'
           EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
           LAB_ID: '${{ parameters.labId }}'
