@@ -36,15 +36,16 @@ stages:
           if [ "$SQL_TYPE" = managed-instance ]; then
             rg="rg-portfolio-sql-mi-lab-$LAB_ID"
             lab_type=sql-mi
-            allowed='["microsoft.sql/managedinstances","microsoft.sql/managedinstances/databases","microsoft.network/virtualnetworks","microsoft.network/virtualnetworks/subnets","microsoft.network/networksecuritygroups","microsoft.network/routetables"]'
+            allowed='["microsoft.sql/managedinstances","microsoft.sql/managedinstances/databases","microsoft.sql/virtualclusters","microsoft.network/networkintentpolicies","microsoft.network/serviceendpointpolicies","microsoft.network/virtualnetworks","microsoft.network/virtualnetworks/subnets","microsoft.network/networksecuritygroups","microsoft.network/routetables"]'
           else
             rg="rg-portfolio-sql-lab-$LAB_ID"
             lab_type=sql
             allowed='["microsoft.sql/servers","microsoft.sql/servers/databases","microsoft.network/virtualnetworks","microsoft.network/virtualnetworks/subnets","microsoft.network/privateendpoints","microsoft.network/networkinterfaces","microsoft.network/privatednszones","microsoft.network/privatednszones/virtualnetworklinks"]'
           fi
           az group show -n "$rg" -o json | jq -e --arg lab "$lab_type" '.tags.portfolioLab == "true" and .tags.project == "cloud-automation-portfolio" and .tags.environment == "lab" and .tags.labType == $lab' >/dev/null
-          az resource list -g "$rg" -o json | jq -e --argjson allowed "$allowed" 'all(.[]; (.type | ascii_downcase) as $t | $allowed | index($t) != null)' >/dev/null
+          # Show the full inventory before enforcing the allowlist.
           az resource list -g "$rg" --query '[].{name:name,type:type}' -o table
+          az resource list -g "$rg" -o json | jq -e --argjson allowed "$allowed" 'all(.[]; (.type | ascii_downcase) as $t | (.name | ascii_downcase) as $n | ($allowed | index($t) != null) and (if $t == "microsoft.sql/virtualclusters" then ($n | startswith("virtualcluster")) elif $t == "microsoft.network/networkintentpolicies" then ($n | startswith("mi_default_")) elif $t == "microsoft.network/serviceendpointpolicies" then ($n | test("^_.*_mi_")) else true end))' >/dev/null
       env:
         SQL_TYPE: '${{ parameters.sqlType }}'
         EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
@@ -84,15 +85,16 @@ stages:
             if [ "$SQL_TYPE" = managed-instance ]; then
               rg="rg-portfolio-sql-mi-lab-$LAB_ID"
               lab_type=sql-mi
-              allowed='["microsoft.sql/managedinstances","microsoft.sql/managedinstances/databases","microsoft.network/virtualnetworks","microsoft.network/virtualnetworks/subnets","microsoft.network/networksecuritygroups","microsoft.network/routetables"]'
+              allowed='["microsoft.sql/managedinstances","microsoft.sql/managedinstances/databases","microsoft.sql/virtualclusters","microsoft.network/networkintentpolicies","microsoft.network/serviceendpointpolicies","microsoft.network/virtualnetworks","microsoft.network/virtualnetworks/subnets","microsoft.network/networksecuritygroups","microsoft.network/routetables"]'
             else
               rg="rg-portfolio-sql-lab-$LAB_ID"
               lab_type=sql
               allowed='["microsoft.sql/servers","microsoft.sql/servers/databases","microsoft.network/virtualnetworks","microsoft.network/virtualnetworks/subnets","microsoft.network/privateendpoints","microsoft.network/networkinterfaces","microsoft.network/privatednszones","microsoft.network/privatednszones/virtualnetworklinks"]'
             fi
             az group show -n "$rg" -o json | jq -e --arg lab "$lab_type" '.tags.portfolioLab == "true" and .tags.project == "cloud-automation-portfolio" and .tags.environment == "lab" and .tags.labType == $lab' >/dev/null
-            az resource list -g "$rg" -o json | jq -e --argjson allowed "$allowed" 'all(.[]; (.type | ascii_downcase) as $t | $allowed | index($t) != null)' >/dev/null
+            # Show the full inventory before enforcing the allowlist.
             az resource list -g "$rg" --query '[].{name:name,type:type}' -o table
+            az resource list -g "$rg" -o json | jq -e --argjson allowed "$allowed" 'all(.[]; (.type | ascii_downcase) as $t | (.name | ascii_downcase) as $n | ($allowed | index($t) != null) and (if $t == "microsoft.sql/virtualclusters" then ($n | startswith("virtualcluster")) elif $t == "microsoft.network/networkintentpolicies" then ($n | startswith("mi_default_")) elif $t == "microsoft.network/serviceendpointpolicies" then ($n | test("^_.*_mi_")) else true end))' >/dev/null
             if [ "$SQL_TYPE" = managed-instance ]; then
               # Delete MI before its delegated network; Azure manages the subnet policy.
               expected="mi-portfolio-$(printf '%s' "$sub" | sha256sum | cut -c1-8)-$LAB_ID"
