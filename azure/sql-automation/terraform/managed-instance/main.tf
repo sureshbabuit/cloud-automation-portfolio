@@ -29,6 +29,15 @@ provider "azapi" {
 variable "subscription_id" {
   type = string
 }
+variable "location" {
+  type    = string
+  default = "ukwest"
+  validation {
+    condition     = contains(["ukwest", "uksouth"], var.location)
+    error_message = "Choose ukwest or uksouth for the SQL MI lab."
+  }
+}
+
 
 variable "lab_id" {
   type = string
@@ -59,7 +68,7 @@ locals {
 
 resource "azurerm_resource_group" "lab" {
   name     = "rg-portfolio-sql-mi-lab-${var.lab_id}"
-  location = "uksouth"
+  location = var.location
   tags     = local.tags
 }
 
