@@ -1,6 +1,16 @@
 trigger: none
 pr: none
 parameters:
+- name: sqlType
+  displayName: SQL deployment type
+  type: string
+  default: database
+  values: [database, managed-instance]
+- name: miLocation
+  displayName: SQL MI region (database unchanged)
+  type: string
+  default: ukwest
+  values: [ukwest, uksouth]
 - name: mode
   type: string
   default: validate
@@ -14,6 +24,13 @@ parameters:
 - name: entraAdminLogin
   type: string
   default: ''
+variables:
+  ${{ if eq(parameters.sqlType, 'database') }}:
+    tfRoot: azure/sql-automation/terraform/lab
+    rgPrefix: rg-portfolio-sql-lab
+  ${{ else }}:
+    tfRoot: azure/sql-automation/terraform/managed-instance
+    rgPrefix: rg-portfolio-sql-mi-lab
 pool:
   vmImage: ubuntu-24.04
 stages:
@@ -26,11 +43,11 @@ stages:
     - template: templates/install-terraform.yml
     - bash: |
         set -euo pipefail
-        cd azure/sql-automation/terraform/lab
+        cd "$(tfRoot)"
         terraform fmt -check
         terraform init -backend=false -input=false
         terraform validate -no-color
-      displayName: Validate SQL configuration
+      displayName: Validate selected SQL configuration
 - ${{ if ne(parameters.mode, 'validate') }}:
   - stage: Plan
     dependsOn: Validate
@@ -41,7 +58,7 @@ stages:
         persistCredentials: false
       - template: templates/install-terraform.yml
       - task: AzureCLI@2
-        displayName: Plan isolated SQL database and dedicated network
+        displayName: Plan isolated SQL workload and dedicated network
         inputs:
           azureSubscription: azure-terraform-lab-wif
           scriptType: bash
@@ -54,17 +71,30 @@ stages:
             test "$ARM_SUBSCRIPTION_ID" = "$EXPECTED_SUBSCRIPTION_ID"
             test -n "$TF_VAR_entra_admin_object_id" && test -n "$TF_VAR_entra_admin_login"
             export TF_VAR_subscription_id="$ARM_SUBSCRIPTION_ID" TF_VAR_lab_id="$(Build.BuildId)" TF_IN_AUTOMATION=true
-            test "$(az group exists -n rg-portfolio-sql-lab-$(Build.BuildId) -o tsv)" = false
-
-            cd azure/sql-automation/terraform/lab
+            rg="$(rgPrefix)-$(Build.BuildId)"
+            test "$(az group exists -n "$rg" -o tsv)" = false
+            if [ "$SQL_TYPE" = managed-instance ]; then
+              export TF_VAR_location="$MI_LOCATION"
+              quota_path="/subscriptions/$ARM_SUBSCRIPTION_ID/providers/Microsoft.Sql/locations/$MI_LOCATION/usages/SubscriptionSQLManagedInstanceStandardSeriesVCoreQuota?api-version=2025-01-01"
+              quota="$(az rest --method get --url "$quota_path" --query properties -o json)"
+              echo "$quota" | jq -e '{limit,currentValue}'
+              echo "$quota" | jq -e '(.limit | type == "number") and (.currentValue | type == "number") and (.limit - .currentValue >= 4)' >/dev/null || { echo "Insufficient SQL MI Standard-series quota in $MI_LOCATION; need 4 vCores."; exit 1; }
+            fi
+            cd "$(tfRoot)"
             terraform init -input=false
             mkdir -p "$(Build.ArtifactStagingDirectory)/sql-plan"
             plan="$(Build.ArtifactStagingDirectory)/sql-plan/sql.tfplan"
             terraform plan -input=false -no-color -out="$plan"
-            terraform show -json "$plan" | jq -e '[.resource_changes[] | select(.mode == "managed")] as $r | ($r | length) == 9 and ($r | all(.change.actions == ["create"])) and ([$r[].type] | sort) == (["azurerm_resource_group", "azurerm_virtual_network", "azurerm_subnet", "azurerm_subnet", "azurerm_mssql_server", "azurerm_mssql_database", "azurerm_private_dns_zone", "azurerm_private_dns_zone_virtual_network_link", "azurerm_private_endpoint"] | sort)' >/dev/null
+            if [ "$SQL_TYPE" = managed-instance ]; then
+              terraform show -json "$plan" | jq -e --arg location "$MI_LOCATION" '[.resource_changes[] | select(.mode == "managed")] as $r | ($r | all(.change.actions == ["create"])) and ($r | any(.type == "azurerm_resource_group" and .change.after.location == $location)) and ([$r[].type] | sort) == (["azurerm_resource_group", "azurerm_virtual_network", "azurerm_subnet", "azurerm_subnet", "azurerm_network_security_group", "azurerm_route_table", "azurerm_subnet_network_security_group_association", "azurerm_subnet_route_table_association", "azapi_resource"] | sort) and ($r | any(.type == "azapi_resource" and .change.after.type == "Microsoft.Sql/managedInstances@2025-01-01" and .change.after.body.properties.pricingModel == "Freemium" and .change.after.body.properties.publicDataEndpointEnabled == false and .change.after.body.properties.administrators.azureADOnlyAuthentication == true))' >/dev/null
+            else
+              terraform show -json "$plan" | jq -e '[.resource_changes[] | select(.mode == "managed")] as $r | ($r | all(.change.actions == ["create"])) and ([$r[].type] | sort) == (["azurerm_resource_group", "azurerm_virtual_network", "azurerm_subnet", "azurerm_subnet", "azurerm_mssql_server", "azurerm_mssql_database", "azurerm_private_dns_zone", "azurerm_private_dns_zone_virtual_network_link", "azurerm_private_endpoint"] | sort)' >/dev/null
+            fi
             cp .terraform.lock.hcl "$(Build.ArtifactStagingDirectory)/sql-plan/"
             terraform show -no-color "$plan" > "$(Build.ArtifactStagingDirectory)/sql-plan/plan.txt"
         env:
+          SQL_TYPE: '${{ parameters.sqlType }}'
+          MI_LOCATION: '${{ parameters.miLocation }}'
           EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
           TF_VAR_entra_admin_object_id: '${{ parameters.entraAdminObjectId }}'
           TF_VAR_entra_admin_login: '${{ parameters.entraAdminLogin }}'
@@ -83,13 +113,14 @@ stages:
         timeoutInMinutes: 720
         inputs:
           notifyUsers: ''
-          instructions: Review nine creates including dedicated SQL VNet and two subnets, private networking, Entra administrator and recurring SQL, private endpoint and DNS charges. Reject any unexpected changes.
+          instructions: Review the selected SQL plan, dedicated network, private access, Entra administrator and costs. For MI require Freemium pricing. Reject unexpected resources or changes.
           onTimeout: reject
   - stage: Apply
     dependsOn: Approve
     condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
     jobs:
     - job: TerraformApply
+      timeoutInMinutes: 180
       steps:
       - checkout: self
         persistCredentials: false
@@ -109,19 +140,38 @@ stages:
             export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
             test "$ARM_SUBSCRIPTION_ID" = "$EXPECTED_SUBSCRIPTION_ID"
             export TF_VAR_subscription_id="$ARM_SUBSCRIPTION_ID" TF_VAR_lab_id="$(Build.BuildId)" TF_IN_AUTOMATION=true
-            rg="rg-portfolio-sql-lab-$(Build.BuildId)"
+            rg="$(rgPrefix)-$(Build.BuildId)"
             test "$(az group exists -n "$rg" -o tsv)" = false
-            cd azure/sql-automation/terraform/lab
+            if [ "$SQL_TYPE" = managed-instance ]; then
+              export TF_VAR_location="$MI_LOCATION"
+              quota_path="/subscriptions/$ARM_SUBSCRIPTION_ID/providers/Microsoft.Sql/locations/$MI_LOCATION/usages/SubscriptionSQLManagedInstanceStandardSeriesVCoreQuota?api-version=2025-01-01"
+              quota="$(az rest --method get --url "$quota_path" --query properties -o json)"
+              echo "$quota" | jq -e '{limit,currentValue}'
+              echo "$quota" | jq -e '(.limit | type == "number") and (.currentValue | type == "number") and (.limit - .currentValue >= 4)' >/dev/null || { echo "Insufficient SQL MI Standard-series quota in $MI_LOCATION; need 4 vCores."; exit 1; }
+            fi
+            cd "$(tfRoot)"
             cp "$(Pipeline.Workspace)/sql-reviewed-plan/.terraform.lock.hcl" .terraform.lock.hcl
             terraform init -input=false -lockfile=readonly
             plan="$(Pipeline.Workspace)/sql-reviewed-plan/sql.tfplan"
-            terraform show -json "$plan" | jq -e '[.resource_changes[] | select(.mode == "managed")] as $r | ($r | length) == 9 and ($r | all(.change.actions == ["create"])) and ([$r[].type] | sort) == (["azurerm_resource_group", "azurerm_virtual_network", "azurerm_subnet", "azurerm_subnet", "azurerm_mssql_server", "azurerm_mssql_database", "azurerm_private_dns_zone", "azurerm_private_dns_zone_virtual_network_link", "azurerm_private_endpoint"] | sort)' >/dev/null
+            if [ "$SQL_TYPE" = managed-instance ]; then
+              terraform show -json "$plan" | jq -e --arg location "$MI_LOCATION" '[.resource_changes[] | select(.mode == "managed")] as $r | ($r | all(.change.actions == ["create"])) and ($r | any(.type == "azurerm_resource_group" and .change.after.location == $location)) and ([$r[].type] | sort) == (["azurerm_resource_group", "azurerm_virtual_network", "azurerm_subnet", "azurerm_subnet", "azurerm_network_security_group", "azurerm_route_table", "azurerm_subnet_network_security_group_association", "azurerm_subnet_route_table_association", "azapi_resource"] | sort) and ($r | any(.type == "azapi_resource" and .change.after.type == "Microsoft.Sql/managedInstances@2025-01-01" and .change.after.body.properties.pricingModel == "Freemium" and .change.after.body.properties.publicDataEndpointEnabled == false and .change.after.body.properties.administrators.azureADOnlyAuthentication == true))' >/dev/null
+            else
+              terraform show -json "$plan" | jq -e '[.resource_changes[] | select(.mode == "managed")] as $r | ($r | all(.change.actions == ["create"])) and ([$r[].type] | sort) == (["azurerm_resource_group", "azurerm_virtual_network", "azurerm_subnet", "azurerm_subnet", "azurerm_mssql_server", "azurerm_mssql_database", "azurerm_private_dns_zone", "azurerm_private_dns_zone_virtual_network_link", "azurerm_private_endpoint"] | sort)' >/dev/null
+            fi
             mkdir -p "$(Build.ArtifactStagingDirectory)/sql-state"
             trap 'if test -s terraform.tfstate; then cp terraform.tfstate "$(Build.ArtifactStagingDirectory)/sql-state/"; fi' EXIT
             terraform apply -input=false -no-color "$plan"
-            az sql server list -g "$rg" --query '[].{name:name,publicNetworkAccess:publicNetworkAccess,fullyQualifiedDomainName:fullyQualifiedDomainName}' -o json
+            if [ "$SQL_TYPE" = managed-instance ]; then
+              mi_id="$(az sql mi list -g "$rg" --query '[0].id' -o tsv)"
+              test -n "$mi_id"
+              az rest --method get --url "https://management.azure.com$mi_id?api-version=2025-01-01" | jq -e '.properties | {pricingModel, publicDataEndpointEnabled, provisioningState, state} | select(.pricingModel == "Freemium" and .publicDataEndpointEnabled == false and .provisioningState == "Succeeded")'
+            else
+              az sql server list -g "$rg" --query '[].{name:name,publicNetworkAccess:publicNetworkAccess,fullyQualifiedDomainName:fullyQualifiedDomainName}' -o json
+            fi
             az resource list -g "$rg" --query '[].{name:name,type:type}' -o table
         env:
+          SQL_TYPE: '${{ parameters.sqlType }}'
+          MI_LOCATION: '${{ parameters.miLocation }}'
           EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
       - publish: $(Build.ArtifactStagingDirectory)/sql-state
         artifact: sql-state
