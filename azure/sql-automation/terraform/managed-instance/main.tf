@@ -1,60 +1,3 @@
-terraform {
-  required_version = ">= 1.11, < 2.0"
-  required_providers {
-    azurerm = {
-      source  = "hashicorp/azurerm"
-      version = "~> 4.0"
-    }
-    azapi = {
-      source  = "Azure/azapi"
-      version = "~> 2.7"
-    }
-    random = {
-      source  = "hashicorp/random"
-      version = "~> 3.7"
-    }
-  }
-}
-
-provider "azurerm" {
-  features {}
-  subscription_id                 = var.subscription_id
-  resource_provider_registrations = "none"
-}
-
-provider "azapi" {
-  subscription_id = var.subscription_id
-}
-
-variable "subscription_id" {
-  type = string
-}
-variable "location" {
-  type    = string
-  default = "ukwest"
-  validation {
-    condition     = contains(["ukwest", "uksouth"], var.location)
-    error_message = "Choose ukwest or uksouth for the SQL MI lab."
-  }
-}
-
-
-variable "lab_id" {
-  type = string
-  validation {
-    condition     = can(regex("^[0-9]{1,12}$", var.lab_id))
-    error_message = "Use a numeric Azure DevOps build ID."
-  }
-}
-
-variable "entra_admin_object_id" {
-  type = string
-}
-
-variable "entra_admin_login" {
-  type = string
-}
-
 data "azurerm_client_config" "current" {}
 
 locals {
@@ -70,65 +13,6 @@ resource "azurerm_resource_group" "lab" {
   name     = "rg-portfolio-sql-mi-lab-${var.lab_id}"
   location = var.location
   tags     = local.tags
-}
-
-resource "azurerm_virtual_network" "lab" {
-  name                = "vnet-portfolio-sql-mi-lab"
-  resource_group_name = azurerm_resource_group.lab.name
-  location            = azurerm_resource_group.lab.location
-  address_space       = ["10.21.0.0/16"]
-  tags                = local.tags
-}
-
-resource "azurerm_subnet" "mi" {
-  name                 = "snet-managed-instance"
-  resource_group_name  = azurerm_resource_group.lab.name
-  virtual_network_name = azurerm_virtual_network.lab.name
-  address_prefixes     = ["10.21.1.0/27"]
-  delegation {
-    name = "sql-managed-instance"
-    service_delegation {
-      name    = "Microsoft.Sql/managedInstances"
-      actions = ["Microsoft.Network/virtualNetworks/subnets/join/action", "Microsoft.Network/virtualNetworks/subnets/prepareNetworkPolicies/action", "Microsoft.Network/virtualNetworks/subnets/unprepareNetworkPolicies/action"]
-    }
-  }
-}
-
-resource "azurerm_subnet" "client" {
-  name                 = "snet-client"
-  resource_group_name  = azurerm_resource_group.lab.name
-  virtual_network_name = azurerm_virtual_network.lab.name
-  address_prefixes     = ["10.21.2.0/24"]
-}
-
-resource "azurerm_network_security_group" "mi" {
-  name                = "nsg-portfolio-sql-mi"
-  resource_group_name = azurerm_resource_group.lab.name
-  location            = azurerm_resource_group.lab.location
-  tags                = local.tags
-  lifecycle {
-    ignore_changes = [security_rule]
-  }
-}
-
-resource "azurerm_route_table" "mi" {
-  name                = "rt-portfolio-sql-mi"
-  resource_group_name = azurerm_resource_group.lab.name
-  location            = azurerm_resource_group.lab.location
-  tags                = local.tags
-  lifecycle {
-    ignore_changes = [route]
-  }
-}
-
-resource "azurerm_subnet_network_security_group_association" "mi" {
-  subnet_id                 = azurerm_subnet.mi.id
-  network_security_group_id = azurerm_network_security_group.mi.id
-}
-
-resource "azurerm_subnet_route_table_association" "mi" {
-  subnet_id      = azurerm_subnet.mi.id
-  route_table_id = azurerm_route_table.mi.id
 }
 
 # The bootstrap password is ephemeral and is never stored in a plan or state.
@@ -193,12 +77,4 @@ resource "azapi_resource" "mi" {
     create = "3h"
     delete = "3h"
   }
-}
-
-output "resource_group_name" {
-  value = azurerm_resource_group.lab.name
-}
-
-output "managed_instance_name" {
-  value = azapi_resource.mi.name
 }
