@@ -6,6 +6,15 @@ parameters:
   type: string
   default: preview
   values: [preview, delete]
+- name: layout
+  displayName: Deployment layout (legacy only for old build-specific resource groups)
+  type: string
+  default: fixed
+  values: [fixed, legacy]
+- name: location
+  type: string
+  default: uksouth
+  values: [uksouth, ukwest]
 - name: expectedSubscriptionId
   type: string
   default: ''
@@ -38,6 +47,8 @@ stages:
       env:
         EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
         LAB_ID: '${{ parameters.labId }}'
+        LAB_LAYOUT: '${{ parameters.layout }}'
+        LAB_LOCATION: '${{ parameters.location }}'
     - publish: $(Build.ArtifactStagingDirectory)/aks-cleanup
       artifact: aks-cleanup-inventory
 - ${{ if eq(parameters.mode, 'delete') }}:
@@ -53,7 +64,7 @@ stages:
         timeoutInMinutes: 720
         inputs:
           notifyUsers: ''
-          instructions: Review the exact subscription, lab Build ID, AKS cluster and both resource group inventories. Approval permanently deletes this isolated AKS lab, including workloads and disks. Reject any unexpected resource. Do not approve shared infrastructure.
+          instructions: Review the exact subscription, lab Build ID, AKS cluster and both resource group inventories. Approval permanently deletes this isolated AKS lab, including workloads and disks. Fixed layout retains the bootstrap group and its inherited permissions; legacy layout deletes its build-specific group. Reject any unexpected resource. Do not approve shared infrastructure.
           onTimeout: reject
   - stage: Delete
     dependsOn: Approve
@@ -78,3 +89,5 @@ stages:
         env:
           EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
           LAB_ID: '${{ parameters.labId }}'
+          LAB_LAYOUT: '${{ parameters.layout }}'
+          LAB_LOCATION: '${{ parameters.location }}'
