@@ -1,0 +1,80 @@
+trigger: none
+pr: none
+
+parameters:
+- name: mode
+  type: string
+  default: validate
+  values: [validate, plan]
+- name: location
+  type: string
+  default: uksouth
+  values: [uksouth, ukwest]
+- name: expectedSubscriptionId
+  type: string
+  default: ''
+- name: entraAdminGroupObjectId
+  type: string
+  default: ''
+
+variables:
+  tfRoot: azure/aks/terraform
+
+pool:
+  vmImage: ubuntu-24.04
+
+stages:
+- stage: Validate
+  jobs:
+  - job: TerraformValidate
+    steps:
+    - checkout: self
+      persistCredentials: false
+    - template: templates/install-terraform.yml
+    - bash: |
+        set -euo pipefail
+        cd "$(tfRoot)"
+        terraform fmt -check
+        terraform init -backend=false -input=false
+        terraform validate -no-color
+      displayName: Validate AKS configuration
+- ${{ if eq(parameters.mode, 'plan') }}:
+  - stage: Plan
+    dependsOn: Validate
+    condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+    jobs:
+    - job: TerraformPlan
+      steps:
+      - checkout: self
+        persistCredentials: false
+      - template: templates/install-terraform.yml
+      - task: AzureCLI@2
+        displayName: Plan isolated AKS lab (no apply)
+        inputs:
+          azureSubscription: azure-terraform-lab-wif
+          scriptType: bash
+          scriptLocation: inlineScript
+          addSpnToEnvironment: true
+          inlineScript: |
+            set -euo pipefail
+            export ARM_USE_OIDC=true ARM_CLIENT_ID="$servicePrincipalId" ARM_TENANT_ID="$tenantId" ARM_OIDC_TOKEN="$idToken"
+            export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
+            test -n "$EXPECTED_SUBSCRIPTION_ID"
+            test "$ARM_SUBSCRIPTION_ID" = "$EXPECTED_SUBSCRIPTION_ID"
+            test -n "$ADMIN_GROUP_ID"
+            export TF_VAR_admin_group_object_ids="$(jq -nc --arg id "$ADMIN_GROUP_ID" '[$id]')"
+            export TF_VAR_name_prefix="portfolio-aks-ado-$(Build.BuildId)"
+            export TF_IN_AUTOMATION=true
+            test "$(az group exists -n "rg-$TF_VAR_name_prefix" -o tsv)" = false
+            test "$(az group exists -n "rg-$TF_VAR_name_prefix-nodes" -o tsv)" = false
+            cd "$(tfRoot)"
+            terraform init -input=false -backend=false
+            plan="$(Agent.TempDirectory)/aks.tfplan"
+            trap 'rm -f "$plan"' EXIT
+            terraform plan -input=false -no-color -out="$plan"
+            terraform show -json "$plan" | jq -e '[.resource_changes[] | select(.mode == "managed")] as $r | ($r | all(.change.actions == ["create"])) and ([$r[].type] | sort) == (["azurerm_resource_group", "azurerm_virtual_network", "azurerm_subnet", "azurerm_user_assigned_identity", "azurerm_role_assignment", "azurerm_kubernetes_cluster"] | sort)' >/dev/null
+            echo "AKS-only create plan verified. No apply performed."
+        env:
+          EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
+          ADMIN_GROUP_ID: '${{ parameters.entraAdminGroupObjectId }}'
+          TF_VAR_location: '${{ parameters.location }}'
