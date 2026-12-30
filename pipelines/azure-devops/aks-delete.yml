@@ -1,0 +1,80 @@
+trigger: none
+pr: none
+
+parameters:
+- name: mode
+  type: string
+  default: preview
+  values: [preview, delete]
+- name: expectedSubscriptionId
+  type: string
+  default: ''
+- name: labId
+  displayName: Original AKS deployment Build ID
+  type: string
+  default: ''
+
+pool:
+  vmImage: ubuntu-24.04
+
+stages:
+- stage: Preview
+  condition: eq(variables['Build.Reason'], 'Manual')
+  jobs:
+  - job: VerifyTarget
+    steps:
+    - checkout: self
+      persistCredentials: false
+    - task: AzureCLI@2
+      displayName: Verify AKS-only target and inventory
+      inputs:
+        azureSubscription: azure-terraform-lab-wif
+        scriptType: bash
+        scriptLocation: inlineScript
+        inlineScript: |
+          set -euo pipefail
+          mkdir -p "$(Build.ArtifactStagingDirectory)/aks-cleanup"
+          bash pipelines/azure-devops/scripts/aks-cleanup.sh preview "$(Build.ArtifactStagingDirectory)/aks-cleanup/inventory.json"
+      env:
+        EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
+        LAB_ID: '${{ parameters.labId }}'
+    - publish: $(Build.ArtifactStagingDirectory)/aks-cleanup
+      artifact: aks-cleanup-inventory
+- ${{ if eq(parameters.mode, 'delete') }}:
+  - stage: Approve
+    dependsOn: Preview
+    condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+    jobs:
+    - job: Review
+      pool: server
+      timeoutInMinutes: 1440
+      steps:
+      - task: ManualValidation@0
+        timeoutInMinutes: 720
+        inputs:
+          notifyUsers: ''
+          instructions: Review the exact subscription, lab Build ID, AKS cluster and both resource group inventories. Approval permanently deletes this isolated AKS lab, including workloads and disks. Reject any unexpected resource. Do not approve shared infrastructure.
+          onTimeout: reject
+  - stage: Delete
+    dependsOn: Approve
+    condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+    jobs:
+    - job: DeleteLab
+      timeoutInMinutes: 120
+      steps:
+      - checkout: self
+        persistCredentials: false
+      - download: current
+        artifact: aks-cleanup-inventory
+      - task: AzureCLI@2
+        displayName: Recheck approved inventory and delete only the selected AKS lab
+        inputs:
+          azureSubscription: azure-terraform-lab-wif
+          scriptType: bash
+          scriptLocation: inlineScript
+          inlineScript: |
+            set -euo pipefail
+            bash pipelines/azure-devops/scripts/aks-cleanup.sh delete "$(Agent.TempDirectory)/inventory.json" "$(Pipeline.Workspace)/aks-cleanup-inventory/inventory.json"
+        env:
+          EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
+          LAB_ID: '${{ parameters.labId }}'
