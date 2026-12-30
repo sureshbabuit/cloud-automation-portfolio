@@ -1,0 +1,6 @@
+# Copy to a local, ignored .tfvars file; never commit actual directory IDs.
+name_prefix            = "portfolio-aks-ado"
+location               = "uksouth"
+node_vm_size           = "Standard_D2s_v5"
+node_count             = 1
+admin_group_object_ids = ["00000000-0000-0000-0000-000000000000"]
