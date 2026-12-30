@@ -8,8 +8,6 @@ locals {
   }
 }
 
-resource "azurerm_resource_group" "aks" {
-  name     = "rg-${var.name_prefix}"
-  location = var.location
-  tags     = local.tags
+data "azurerm_resource_group" "aks" {
+  name = "rg-portfolio-aks-ado-${var.location}"
 }
