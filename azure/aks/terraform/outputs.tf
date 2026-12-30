@@ -3,7 +3,7 @@ output "cluster_name" {
 }
 
 output "resource_group_name" {
-  value = azurerm_resource_group.aks.name
+  value = data.azurerm_resource_group.aks.name
 }
 
 output "node_resource_group" {
