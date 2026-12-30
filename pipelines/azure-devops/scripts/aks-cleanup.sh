@@ -11,14 +11,23 @@ test -n "${EXPECTED_SUBSCRIPTION_ID:-}"
 test "$sub" = "$EXPECTED_SUBSCRIPTION_ID"
 
 prefix="portfolio-aks-ado-$LAB_ID"
+layout="${LAB_LAYOUT:-fixed}"
+region="${LAB_LOCATION:-uksouth}"
+[[ "$layout" == fixed || "$layout" == legacy ]]
+[[ "$region" == uksouth || "$region" == ukwest ]]
 rg="rg-$prefix"
-nodes="$rg-nodes"
+managed_by=terraform
+if [[ "$layout" == fixed ]]; then
+  rg="rg-portfolio-aks-ado-$region"
+  managed_by=bootstrap
+fi
+nodes="rg-$prefix-nodes"
 cluster="aks-$prefix"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 az group show -n "$rg" -o json > "$tmp/group.json"
-jq -e '.tags.project == "cloud-automation-portfolio" and .tags.workload == "aks" and .tags.environment == "lab" and .tags.managed_by == "terraform" and .tags.ci_owner == "azure-devops"' "$tmp/group.json" >/dev/null
+jq -e --arg managed "$managed_by" --arg region "$region" '.location == $region and .tags.project == "cloud-automation-portfolio" and .tags.workload == "aks" and .tags.environment == "lab" and .tags.managed_by == $managed and .tags.ci_owner == "azure-devops"' "$tmp/group.json" >/dev/null
 az resource list -g "$rg" -o json > "$tmp/parent.json"
 jq -e --arg c "$cluster" --arg v "vnet-$prefix" --arg i "id-$prefix" '
   all(.[]; (.type | ascii_downcase) as $t |
@@ -43,9 +52,31 @@ if [ "$(az group exists -n "$nodes" -o tsv)" = true ]; then
   ' "$tmp/nodes.json" >/dev/null
 fi
 
+# Identify only the exact subnet assignment for this deployment's identity.
+# Do not enumerate or remove inherited bootstrap permissions.
+echo '[]' > "$tmp/roles.json"
+if [[ "$layout" == fixed ]]; then
+  identity_id="$(jq -r --arg name "id-$prefix" '.[] | select(.name == $name and (.type | ascii_downcase) == "microsoft.managedidentity/userassignedidentities") | .id' "$tmp/parent.json")"
+  vnet_id="$(jq -r --arg name "vnet-$prefix" '.[] | select(.name == $name and (.type | ascii_downcase) == "microsoft.network/virtualnetworks") | .id' "$tmp/parent.json")"
+  if [[ -n "$vnet_id" ]]; then
+    subnet_id="$vnet_id/subnets/snet-aks-nodes"
+    az network vnet subnet list -g "$rg" --vnet-name "vnet-$prefix" -o json > "$tmp/subnets.json"
+    jq -e 'all(.[]; .name == "snet-aks-nodes")' "$tmp/subnets.json" >/dev/null
+    if [[ "$(jq 'length' "$tmp/subnets.json")" != 0 ]]; then
+      az role assignment list --scope "$subnet_id" --all -o json | jq --arg scope "$subnet_id" '[.[] | select((.scope | ascii_downcase) == ($scope | ascii_downcase)) | {id,scope,principalId,roleDefinitionName}] | sort_by(.id)' > "$tmp/roles.json"
+      if [[ -n "$identity_id" ]]; then
+        principal="$(az identity show --ids "$identity_id" --query principalId -o tsv)"
+        jq -e --arg principal "$principal" 'all(.[]; .principalId == $principal and .roleDefinitionName == "Network Contributor")' "$tmp/roles.json" >/dev/null
+      else
+        test "$(jq 'length' "$tmp/roles.json")" = 0
+      fi
+    fi
+  fi
+fi
+
 # Inventory must remain identical between review and deletion.
-jq -n --arg subscription "$sub" --arg rg "$rg" --arg nodes "$nodes" --slurpfile parent "$tmp/parent.json" --slurpfile dependent "$tmp/nodes.json" --slurpfile clusters "$tmp/clusters.json" '
-  {subscription:$subscription, resourceGroup:$rg, nodeResourceGroup:$nodes, clusterIds:($clusters[0]|map(.id)|sort), resources:(($parent[0]+$dependent[0])|map({id,type,name})|sort_by(.id))}
+jq -n --arg subscription "$sub" --arg rg "$rg" --arg nodes "$nodes" --slurpfile parent "$tmp/parent.json" --slurpfile dependent "$tmp/nodes.json" --slurpfile clusters "$tmp/clusters.json" --slurpfile roles "$tmp/roles.json" --arg layout "$layout" '
+  {subscription:$subscription, layout:$layout, subnetRoleAssignments:$roles[0], resourceGroup:$rg, nodeResourceGroup:$nodes, clusterIds:($clusters[0]|map(.id)|sort), resources:(($parent[0]+$dependent[0])|map({id,type,name})|sort_by(.id))}
 ' > "$snapshot"
 cat "$snapshot"
 
@@ -58,7 +89,23 @@ if [ "$action" = delete ]; then
   fi
   # AKS normally removes its managed node group. Never force-delete an orphan.
   test "$(az group exists -n "$nodes" -o tsv)" = false
-  az group delete -n "$rg" --yes
-  test "$(az group exists -n "$rg" -o tsv)" = false
-  echo "Verified both AKS lab resource groups are absent."
+  if [[ "$layout" == legacy ]]; then
+    az group delete -n "$rg" --yes
+    test "$(az group exists -n "$rg" -o tsv)" = false
+    echo "Verified both legacy AKS lab resource groups are absent."
+  else
+    # Remove only approved direct role assignments, then networking and identity.
+    while IFS= read -r role_id; do
+      az role assignment delete --ids "$role_id"
+    done < <(jq -r '.[].id' "$tmp/roles.json")
+    if [[ -n "$vnet_id" ]]; then
+      az network vnet delete -g "$rg" -n "vnet-$prefix"
+    fi
+    if [[ -n "$identity_id" ]]; then
+      az identity delete --ids "$identity_id"
+    fi
+    test "$(az resource list -g "$rg" --query 'length(@)' -o tsv)" = 0
+    test "$(az group exists -n "$rg" -o tsv)" = true
+    echo "Verified AKS resources absent; bootstrap group and its permissions retained."
+  fi
 fi
