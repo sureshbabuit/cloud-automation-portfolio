@@ -102,6 +102,7 @@ jobs:
             sub="$(az account show --query id -o tsv)"
             test -n "$EXPECTED_SUBSCRIPTION_ID"
             test "$sub" = "$EXPECTED_SUBSCRIPTION_ID"
+            test "$sub" = 3cf677c1-bd66-46c6-930a-07a967999b17
             test "$LAB_GROUP" = select-lab-group
             work="$(mktemp -d)"
             trap 'rm -rf "$work"' EXIT
@@ -110,9 +111,16 @@ jobs:
               local prefix="portfolio-aks-ado-$lab"
               local id="/subscriptions/$sub/resourceGroups/$rg"
               test "$(az group exists -n "rg-$prefix-nodes" -o tsv)" = false
+              echo "Checking exact group: $rg"
               az group show -n "$rg" -o json | jq -e --arg id "$id" --arg owner "$owner" 'select((.id | ascii_downcase) == ($id | ascii_downcase) and .location == "uksouth" and .tags.project == "cloud-automation-portfolio" and .tags.workload == "aks" and .tags.environment == "lab" and .tags.managed_by == $owner and .tags.ci_owner == "azure-devops") | {id,location,tags}' > "$work/group-$lab.json"
-              az resource list -g "$rg" -o json | jq -e --arg v "vnet-$prefix" --arg i "id-$prefix" 'select(length == 2 and any(.[]; .name == $v and (.type | ascii_downcase) == "microsoft.network/virtualnetworks") and any(.[]; .name == $i and (.type | ascii_downcase) == "microsoft.managedidentity/userassignedidentities")) | map({id,name,type}) | sort_by(.id)' > "$work/resources-$lab.json"
-              az network vnet subnet list -g "$rg" --vnet-name "vnet-$prefix" -o json | jq -e 'select(length == 1 and .[0].name == "snet-aks-nodes") | map({id,name})' > "$work/subnets-$lab.json"
+              az resource list -g "$rg" -o json > "$work/raw-$lab.json"
+              jq -r 'map({id,name,type})' "$work/raw-$lab.json"
+              jq -e --arg v "vnet-$prefix" --arg i "id-$prefix" 'select(length == 0 or (length == 2 and any(.[]; .name == $v and (.type | ascii_downcase) == "microsoft.network/virtualnetworks") and any(.[]; .name == $i and (.type | ascii_downcase) == "microsoft.managedidentity/userassignedidentities"))) | map({id,name,type}) | sort_by(.id)' "$work/raw-$lab.json" > "$work/resources-$lab.json"
+              if [ "$(jq length "$work/resources-$lab.json")" = 0 ]; then
+                printf '[]\n' > "$work/subnets-$lab.json"
+              else
+                az network vnet subnet list -g "$rg" --vnet-name "vnet-$prefix" -o json | jq -e 'select(length == 1 and .[0].name == "snet-aks-nodes") | map({id,name})' > "$work/subnets-$lab.json"
+              fi
               jq -n --slurpfile g "$work/group-$lab.json" --slurpfile r "$work/resources-$lab.json" --slurpfile s "$work/subnets-$lab.json" '{group:$g[0],resources:$r[0],subnets:$s[0]}' > "$out"
             }
             legacy=rg-portfolio-aks-ado-78
