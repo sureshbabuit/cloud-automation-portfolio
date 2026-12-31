@@ -7,10 +7,10 @@ parameters:
   default: preview
   values: [preview, delete]
 - name: layout
-  displayName: Deployment layout (legacy only for old build-specific resource groups)
+  displayName: Deployment layout (legacy = build-specific Terraform-managed group)
   type: string
-  default: fixed
-  values: [fixed, legacy]
+  default: legacy
+  values: [legacy, fixed]
 - name: location
   type: string
   default: uksouth
@@ -64,7 +64,7 @@ stages:
         timeoutInMinutes: 720
         inputs:
           notifyUsers: ''
-          instructions: Review the exact subscription, lab Build ID, AKS cluster and both resource group inventories. Approval permanently deletes this isolated AKS lab, including workloads and disks. Fixed layout retains the bootstrap group and its inherited permissions; legacy layout deletes its build-specific group. Reject any unexpected resource. Do not approve shared infrastructure.
+          instructions: Review the exact subscription, lab Build ID, AKS cluster and both resource group inventories. Approval permanently deletes this isolated AKS lab, including workloads and disks. Build-specific (legacy) layout deletes the entire Terraform-managed AKS lab group; fixed layout is retained only for historical bootstrap deployments. Reject any unexpected resource. Do not approve shared infrastructure.
           onTimeout: reject
   - stage: Delete
     dependsOn: Approve
