@@ -18,7 +18,7 @@ variable "location" {
 variable "node_vm_size" {
   description = "System node VM size; validate regional availability and AKS requirements."
   type        = string
-  default     = "Standard_D4s_v5"
+  default     = "Standard_D4s_v4"
 }
 
 variable "node_count" {

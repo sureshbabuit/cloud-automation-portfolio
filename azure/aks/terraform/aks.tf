@@ -1,7 +1,7 @@
 resource "azurerm_kubernetes_cluster" "aks" {
   name                              = "aks-${var.name_prefix}"
-  location                          = data.azurerm_resource_group.aks.location
-  resource_group_name               = data.azurerm_resource_group.aks.name
+  location                          = azurerm_resource_group.aks.location
+  resource_group_name               = azurerm_resource_group.aks.name
   node_resource_group               = "rg-${var.name_prefix}-nodes"
   dns_prefix                        = var.name_prefix
   sku_tier                          = "Free"
