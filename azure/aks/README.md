@@ -1,47 +1,23 @@
 # Azure Kubernetes Service (AKS) automation
 
-Status: Design only. Infrastructure deployment and pipeline validation are not yet verified.
+Status: Terraform-managed resource-group lifecycle implemented on the AKS feature branch. Validate, plan, apply and cleanup require pipeline verification.
 
 ## Architecture
 
-A dedicated lab resource group owns the AKS virtual network, node subnet, user-assigned managed identity and AKS cluster. AKS creates a separate managed node resource group. Use Azure CNI Overlay, non-overlapping service and pod CIDRs, a private API endpoint, Kubernetes RBAC and a Linux system node pool. The cluster identity receives only the subnet permissions required for networking. Use Microsoft Entra integration and disable local accounts; access the private API from an authorised network when workload testing is introduced.
+A dedicated build-specific resource group (`rg-portfolio-aks-ado-<BuildId>`) contains the VNet, node subnet, user-assigned managed identity and AKS cluster. AKS creates a separate managed node resource group. Azure CNI Overlay, isolated CIDRs, a private API endpoint, Entra integration, Azure RBAC and disabled local accounts are used. The AKS cluster identity receives Network Contributor at the node subnet only.
 
-Proposed lab defaults (subject to regional SKU and quota checks): UK South, VNet 10.40.0.0/16, node subnet 10.40.1.0/24, pod CIDR 10.244.0.0/16, service CIDR 10.41.0.0/16 and DNS 10.41.0.10. Use the Free AKS management tier with a small supported system VM size; nodes, disks, networking and monitoring may still incur charges. Keep monitoring opt-in for the lab.
+Lab defaults: UK South, VNet 10.40.0.0/16, node subnet 10.40.1.0/24, pod CIDR 10.244.0.0/16, service CIDR 10.41.0.0/16 and DNS 10.41.0.10. Free AKS management tier, one Standard_D4s_v4 system node; nodes, disks and networking may incur charges. SKU availability and quota are checked but do not guarantee regional capacity.
 
-## Planned file structure
+## Prerequisite (one-time, outside the deployment lifecycle)
 
-```text
-azure/aks/
-  README.md
-  terraform/
-    versions.tf
-    providers.tf
-    main.tf
-    networking.tf
-    identity.tf
-    aks.tf
-    variables.tf
-    outputs.tf
-    terraform.tfvars.example
-    .gitignore
-pipelines/azure-devops/
-  aks-plan.yml
-  aks-delete.yml (later milestone)
-.github/workflows/
-  azure-aks.yml (later milestone)
-```
+The existing Azure DevOps federated service connection needs permission to create/delete the lab resource group and deploy its resources, and a restricted role-assignment delegation to create/delete only Network Contributor assignments for service principals. The AKS managed identity receives its permission from Terraform during deployment. The service connection, federation, and subscription-level delegation are not deleted with the lab.
 
-## Delivery and controls
+## Azure DevOps
 
-1. Develop on feature/azure-aks-automation; do not modify VM or SQL automation.
-2. Azure DevOps: manual trigger, Terraform init, format check, validate and plan using existing federated Azure authentication. Use a dedicated AKS working directory and state. Do not execute apply during this milestone.
-3. Review the plan, check region/version/SKU availability and quota before enabling deployment. Keep credentials and sensitive state/plan contents out of the public repository. Use restricted state/artifact access.
-4. Future milestone: manual approval and apply the exact reviewed plan, verify AKS and networking, then implement guarded cleanup of the specific AKS lab and managed dependencies.
-5. Mirror the workflow in GitHub Actions later with independent backend state and resource names. Never use one CI system to delete a lab created by the other.
+1. Use the AKS feature branch, the `aks-plan.yml` pipeline, correct subscription ID and an existing Entra administrator group object ID. Review budget and use the manual `plan` or `apply` mode.
+2. Validate, preflight the new group and node group, SKU and quota; review a create-only Terraform plan containing six managed resources, including the resource group.
+3. Apply mode requires manual approval of the exact saved plan. Verify AKS provisioning status and retain restricted state artifacts for recovery.
+4. To clean up, run `aks-delete.yml` in preview mode with the original deployment Build ID, region and subscription ID. The build-specific layout (parameter value `legacy`, now the default) validates the specific AKS lab. After reviewing the inventory, run delete mode and approve the manual gate. Cleanup removes the cluster, its managed node group and the build-specific resource group. Historical fixed bootstrap layout is retained for older deployments only.
+5. Do not deploy or delete VM, SQL or shared networking resources. GitHub Actions must use independent names and state.
 
-## Acceptance criteria
-
-- Terraform fmt and validate succeed.
-- ADO plan succeeds without provisioning resources and only proposes AKS-specific changes.
-- No existing VM/SQL resources or shared network are altered.
-- Deployment and cleanup evidence are captured separately in a later milestone.
+The old build-79 recovery modes are retired because their infrastructure was cleaned up. Start a fresh deployment rather than reuse its old local state.
