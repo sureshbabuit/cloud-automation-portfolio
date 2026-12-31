@@ -5,7 +5,7 @@ parameters:
 - name: mode
   type: string
   default: validate
-  values: [validate, plan, apply]
+  values: [validate, plan, apply, recovery-plan]
 - name: location
   type: string
   default: uksouth
@@ -38,7 +38,7 @@ stages:
         terraform init -backend=false -input=false
         terraform validate -no-color
       displayName: Validate AKS configuration
-- ${{ if ne(parameters.mode, 'validate') }}:
+- ${{ if in(parameters.mode, 'plan', 'apply') }}:
   - stage: Plan
     dependsOn: Validate
     condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
@@ -160,3 +160,73 @@ stages:
       - publish: $(Build.ArtifactStagingDirectory)/aks-state
         artifact: aks-state
         condition: succeededOrFailed()
+
+# Read-only recovery for the partially successful UK South deployment, build 79.
+- ${{ if eq(parameters.mode, 'recovery-plan') }}:
+  - stage: RecoveryPlan
+    dependsOn: Validate
+    condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+    jobs:
+    - job: RecoverTerraformState
+      steps:
+      - checkout: self
+        persistCredentials: false
+      - template: templates/install-terraform.yml
+      - task: DownloadPipelineArtifact@2
+        displayName: Recover state from failed AKS build 79
+        inputs:
+          buildType: specific
+          project: $(System.TeamProject)
+          definition: '11'
+          buildVersionToDownload: specific
+          pipelineId: '79'
+          allowFailedBuilds: true
+          artifactName: aks-state
+          targetPath: $(Pipeline.Workspace)/recovery-state
+      - task: DownloadPipelineArtifact@2
+        displayName: Recover original provider lock file
+        inputs:
+          buildType: specific
+          project: $(System.TeamProject)
+          definition: '11'
+          buildVersionToDownload: specific
+          pipelineId: '79'
+          allowFailedBuilds: true
+          artifactName: aks-reviewed-plan
+          targetPath: $(Pipeline.Workspace)/recovery-lock
+      - task: AzureCLI@2
+        displayName: Re-plan existing UK South AKS lab with DSv4 (no apply)
+        inputs:
+          azureSubscription: azure-terraform-lab-wif
+          scriptType: bash
+          scriptLocation: inlineScript
+          addSpnToEnvironment: true
+          inlineScript: |
+            set -euo pipefail
+            export ARM_USE_OIDC=true ARM_CLIENT_ID="$servicePrincipalId" ARM_TENANT_ID="$tenantId" ARM_OIDC_TOKEN="$idToken"
+            export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
+            test -n "$EXPECTED_SUBSCRIPTION_ID"
+            test "$ARM_SUBSCRIPTION_ID" = "$EXPECTED_SUBSCRIPTION_ID"
+            test -n "$ADMIN_GROUP_ID"
+            test "$TF_VAR_location" = uksouth
+            export TF_VAR_admin_group_object_ids="$(jq -nc --arg id "$ADMIN_GROUP_ID" '[$id]')"
+            export TF_VAR_name_prefix=portfolio-aks-ado-79 TF_VAR_node_vm_size=Standard_D4s_v4 TF_IN_AUTOMATION=true
+            rg=rg-portfolio-aks-ado-uksouth
+            az group show -n "$rg" -o json | jq -e '.location == "uksouth" and .tags.workload == "aks" and .tags.environment == "lab" and .tags.managed_by == "bootstrap" and .tags.ci_owner == "azure-devops"' >/dev/null
+            az vm list-skus --location "$TF_VAR_location" --size "$TF_VAR_node_vm_size" --resource-type virtualMachines --all -o json | jq -e --arg sku "$TF_VAR_node_vm_size" 'any(.[]; .name == $sku and (.restrictions | length == 0))' >/dev/null
+            cd "$(tfRoot)"
+            test -s "$(Pipeline.Workspace)/recovery-state/terraform.tfstate"
+            test -s "$(Pipeline.Workspace)/recovery-lock/.terraform.lock.hcl"
+            cp "$(Pipeline.Workspace)/recovery-state/terraform.tfstate" .
+            cp "$(Pipeline.Workspace)/recovery-lock/.terraform.lock.hcl" .
+            jq -e --arg rg "/resourceGroups/$rg/" --arg sub "/subscriptions/$ARM_SUBSCRIPTION_ID/" '[.resources[] | select(.mode == "managed")] as $r | ([$r[].type] | sort) == (["azurerm_virtual_network", "azurerm_subnet", "azurerm_user_assigned_identity", "azurerm_role_assignment"] | sort) and all($r[].instances[]; (.attributes.id | ascii_downcase | contains($rg | ascii_downcase)) and (.attributes.id | ascii_downcase | startswith($sub | ascii_downcase)))' terraform.tfstate >/dev/null
+            terraform init -input=false -backend=false -lockfile=readonly
+            plan="$(Agent.TempDirectory)/aks-recovery.tfplan"
+            trap 'rm -f "$plan"' EXIT
+            terraform plan -input=false -no-color -out="$plan"
+            terraform show -json "$plan" | jq -e '[.resource_changes[] | select(.mode == "managed" and .change.actions != ["no-op"])] as $r | ($r | length) == 1 and $r[0].type == "azurerm_kubernetes_cluster" and $r[0].change.actions == ["create"]' >/dev/null
+            echo "Recovery plan verified: exactly one AKS cluster create; no updates or deletes. No apply performed."
+        env:
+          EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
+          ADMIN_GROUP_ID: '${{ parameters.entraAdminGroupObjectId }}'
+          TF_VAR_location: '${{ parameters.location }}'
