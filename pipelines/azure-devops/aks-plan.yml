@@ -1,0 +1,162 @@
+trigger: none
+pr: none
+
+parameters:
+- name: mode
+  type: string
+  default: validate
+  values: [validate, plan, apply]
+- name: location
+  type: string
+  default: uksouth
+  values: [uksouth, ukwest]
+- name: expectedSubscriptionId
+  type: string
+  default: ''
+- name: entraAdminGroupObjectId
+  type: string
+  default: ''
+
+variables:
+  tfRoot: azure/aks/terraform
+
+pool:
+  vmImage: ubuntu-24.04
+
+stages:
+- stage: Validate
+  jobs:
+  - job: TerraformValidate
+    steps:
+    - checkout: self
+      persistCredentials: false
+    - template: templates/install-terraform.yml
+    - bash: |
+        set -euo pipefail
+        cd "$(tfRoot)"
+        terraform fmt -check
+        terraform init -backend=false -input=false
+        terraform validate -no-color
+      displayName: Validate AKS configuration
+- ${{ if in(parameters.mode, 'plan', 'apply') }}:
+  - stage: Plan
+    dependsOn: Validate
+    condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+    jobs:
+    - job: TerraformPlan
+      steps:
+      - checkout: self
+        persistCredentials: false
+      - template: templates/install-terraform.yml
+      - task: AzureCLI@2
+        displayName: Plan isolated AKS lab (no apply)
+        inputs:
+          azureSubscription: azure-terraform-lab-wif
+          scriptType: bash
+          scriptLocation: inlineScript
+          addSpnToEnvironment: true
+          inlineScript: |
+            set -euo pipefail
+            export ARM_USE_OIDC=true ARM_CLIENT_ID="$servicePrincipalId" ARM_TENANT_ID="$tenantId" ARM_OIDC_TOKEN="$idToken"
+            export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
+            test -n "$EXPECTED_SUBSCRIPTION_ID"
+            test "$ARM_SUBSCRIPTION_ID" = "$EXPECTED_SUBSCRIPTION_ID"
+            test -n "$ADMIN_GROUP_ID"
+            export TF_VAR_admin_group_object_ids="$(jq -nc --arg id "$ADMIN_GROUP_ID" '[$id]')"
+            export TF_VAR_name_prefix="portfolio-aks-ado-$(Build.BuildId)"
+            export TF_IN_AUTOMATION=true
+            rg="rg-$TF_VAR_name_prefix"
+            nodes="rg-$TF_VAR_name_prefix-nodes"
+            bash pipelines/azure-devops/scripts/aks-bootstrap-check.sh "$rg" "$TF_VAR_location" "$TF_VAR_name_prefix"
+            test "$(az group exists -n "$nodes" -o tsv)" = false
+            cd "$(tfRoot)"
+            terraform init -input=false -backend=false
+            plan="$(Agent.TempDirectory)/aks.tfplan"
+            trap 'rm -f "$plan"' EXIT
+            terraform plan -input=false -no-color -out="$plan"
+            terraform show -json "$plan" | jq -e '[.resource_changes[] | select(.mode == "managed")] as $r | ($r | all(.change.actions == ["create"])) and ([$r[].type] | sort) == (["azurerm_resource_group", "azurerm_virtual_network", "azurerm_subnet", "azurerm_user_assigned_identity", "azurerm_role_assignment", "azurerm_kubernetes_cluster"] | sort)' >/dev/null
+            echo "AKS-only create plan verified, including the new resource group. No apply performed."
+            if [ "$MODE" = apply ]; then
+              for ns in Microsoft.ContainerService Microsoft.Compute Microsoft.Network Microsoft.ManagedIdentity; do
+                test "$(az provider show -n "$ns" --query registrationState -o tsv)" = Registered
+              done
+              mkdir -p "$(Build.ArtifactStagingDirectory)/aks-reviewed-plan"
+              cp "$plan" "$(Build.ArtifactStagingDirectory)/aks-reviewed-plan/aks.tfplan"
+              cp .terraform.lock.hcl "$(Build.ArtifactStagingDirectory)/aks-reviewed-plan/"
+              terraform show -no-color "$plan" > "$(Build.ArtifactStagingDirectory)/aks-reviewed-plan/plan.txt"
+              (cd "$(Build.ArtifactStagingDirectory)/aks-reviewed-plan" && sha256sum aks.tfplan .terraform.lock.hcl > SHA256SUMS)
+            fi
+        env:
+          MODE: '${{ parameters.mode }}'
+          EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
+          ADMIN_GROUP_ID: '${{ parameters.entraAdminGroupObjectId }}'
+          TF_VAR_location: '${{ parameters.location }}'
+      - ${{ if eq(parameters.mode, 'apply') }}:
+        - publish: $(Build.ArtifactStagingDirectory)/aks-reviewed-plan
+          artifact: aks-reviewed-plan
+- ${{ if eq(parameters.mode, 'apply') }}:
+  - stage: Approve
+    dependsOn: Plan
+    condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+    jobs:
+    - job: Review
+      pool: server
+      timeoutInMinutes: 1440
+      steps:
+      - task: ManualValidation@0
+        timeoutInMinutes: 720
+        inputs:
+          notifyUsers: ''
+          instructions: Review the exact saved AKS plan, subscription, new isolated resource group, conditional role delegation, region, admin group, subnet, private access, node SKU availability, quota and estimated charges. Reject unexpected changes or if sufficient budget is unavailable.
+          onTimeout: reject
+  - stage: Apply
+    dependsOn: Approve
+    condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+    jobs:
+    - job: TerraformApply
+      timeoutInMinutes: 120
+      steps:
+      - checkout: self
+        persistCredentials: false
+      - download: current
+        artifact: aks-reviewed-plan
+      - template: templates/install-terraform.yml
+      - bash: mkdir -p "$(Build.ArtifactStagingDirectory)/aks-state"
+        displayName: Prepare state recovery directory
+      - task: AzureCLI@2
+        displayName: Apply exact approved AKS plan
+        inputs:
+          azureSubscription: azure-terraform-lab-wif
+          scriptType: bash
+          scriptLocation: inlineScript
+          addSpnToEnvironment: true
+          inlineScript: |
+            set -euo pipefail
+            export ARM_USE_OIDC=true ARM_CLIENT_ID="$servicePrincipalId" ARM_TENANT_ID="$tenantId" ARM_OIDC_TOKEN="$idToken"
+            export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
+            test -n "$EXPECTED_SUBSCRIPTION_ID"
+            test "$ARM_SUBSCRIPTION_ID" = "$EXPECTED_SUBSCRIPTION_ID"
+            export TF_IN_AUTOMATION=true TF_VAR_name_prefix="portfolio-aks-ado-$(Build.BuildId)"
+            rg="rg-$TF_VAR_name_prefix"
+            nodes="rg-$TF_VAR_name_prefix-nodes"
+            bash pipelines/azure-devops/scripts/aks-bootstrap-check.sh "$rg" "$TF_VAR_location" "$TF_VAR_name_prefix"
+            test "$(az group exists -n "$nodes" -o tsv)" = false
+            artifact="$(Pipeline.Workspace)/aks-reviewed-plan"
+            (cd "$artifact" && sha256sum -c SHA256SUMS)
+            cd "$(tfRoot)"
+            cp "$artifact/.terraform.lock.hcl" .
+            terraform init -input=false -backend=false -lockfile=readonly
+            plan="$artifact/aks.tfplan"
+            terraform show -json "$plan" | jq -e '[.resource_changes[] | select(.mode == "managed")] as $r | ($r | all(.change.actions == ["create"])) and ([$r[].type] | sort) == (["azurerm_resource_group", "azurerm_virtual_network", "azurerm_subnet", "azurerm_user_assigned_identity", "azurerm_role_assignment", "azurerm_kubernetes_cluster"] | sort)' >/dev/null
+            state="$(Build.ArtifactStagingDirectory)/aks-state"
+            mkdir -p "$state"
+            trap 'if test -s terraform.tfstate; then cp terraform.tfstate "$state/"; fi' EXIT
+            terraform apply -input=false -no-color "$plan"
+            az aks show -g "$rg" -n "aks-$TF_VAR_name_prefix" --query '{name:name,provisioningState:provisioningState,nodeResourceGroup:nodeResourceGroup,privateCluster:apiServerAccessProfile.enablePrivateCluster}' -o json | jq -e --arg nodes "$nodes" '.provisioningState == "Succeeded" and .nodeResourceGroup == $nodes and .privateCluster == true'
+            az resource list -g "$rg" --query '[].{name:name,type:type}' -o table
+        env:
+          EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
+          TF_VAR_location: '${{ parameters.location }}'
+      - publish: $(Build.ArtifactStagingDirectory)/aks-state
+        artifact: aks-state
+        condition: succeededOrFailed()
