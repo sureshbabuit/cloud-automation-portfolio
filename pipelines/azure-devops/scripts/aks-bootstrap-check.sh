@@ -11,5 +11,5 @@ test "$(az group exists -n "$rg" -o tsv)" = false
 test "$(az group exists -n "rg-$prefix-nodes" -o tsv)" = false
 sku=Standard_D4s_v4
 az vm list-skus --location "$region" --size "$sku" --resource-type virtualMachines --all -o json | jq -e --arg sku "$sku" 'any(.[]; .name == $sku and (.restrictions | length == 0))' >/dev/null
-az vm list-usage --location "$region" -o json | jq -e 'any(.[]; (.name.value | ascii_downcase) == "standarddsv4family" and (.limit - .currentValue >= 4)) and any(.[]; (.name.value | ascii_downcase) == "cores" and (.limit - .currentValue >= 4))' >/dev/null
+az vm list-usage --location "$region" -o json | jq -e 'any(.[]; (.name.value | ascii_downcase) == "standarddsv4family" and ((.limit | tonumber) - (.currentValue | tonumber) >= 4)) and any(.[]; (.name.value | ascii_downcase) == "cores" and ((.limit | tonumber) - (.currentValue | tonumber) >= 4))' >/dev/null
 echo "Verified new AKS lab group and node group are absent; DSv4 SKU and quota preflight passed."
