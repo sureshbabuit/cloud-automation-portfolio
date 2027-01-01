@@ -2,6 +2,8 @@
 
 A portfolio of Terraform automation patterns and reproducible labs for Azure, AWS and Google Cloud.
 
+**Technical blog:** [techench — Cloud Architecture, DevOps and Infrastructure as Code](https://techench.blogspot.com/)
+
 | Cloud | Planned coverage |
 | --- | --- |
 | [Azure](azure/) | VM, Azure SQL, AKS, subscription management, networking, storage and monitoring |
