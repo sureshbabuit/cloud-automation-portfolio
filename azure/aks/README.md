@@ -1,6 +1,6 @@
 # Azure Kubernetes Service (AKS) automation
 
-Status: Terraform-managed resource-group lifecycle implemented on the AKS feature branch. Validate, plan, apply and cleanup require pipeline verification.
+Status: AKS-only provisioning and deletion were verified in builds 88 and 90. Optional agent and Helm lifecycle is implemented for review; live agent-enabled execution has not been verified.
 
 ## Architecture
 
@@ -21,3 +21,25 @@ The existing Azure DevOps federated service connection needs permission to creat
 5. Do not deploy or delete VM, SQL or shared networking resources. GitHub Actions must use independent names and state.
 
 The old build-79 recovery modes are retired because their infrastructure was cleaned up. Start a fresh deployment rather than reuse its old local state.
+
+## Optional private agent and application delivery
+
+The Azure DevOps AKS plan pipeline defaults to the optional agent VM (2 vCPU in addition to the 4-vCPU node). Terraform itself defaults to disabled. No public IP on the VM, inbound access, SSH private key, or registration credential in Terraform state. The dedicated NAT gateway provides outbound HTTPS.
+
+One-time prerequisites (administrator must approve before a live test):
+
+- Create a dedicated self-hosted Azure DevOps agent pool named `portfolio-aks-private`; restrict its use to trusted AKS lab pipelines. Authorize the pipeline to use this pool. Do not enable open access.
+- Configure secret pipeline variable `AKS_AGENT_PAT` for the provisioning and cleanup pipelines, with Agent Pools (Read & manage) scope and pool administrator permission limited to that dedicated pool. Rotate/revoke after the lab; do not commit it. Configure `AKS_AGENT_VERSION` and `AKS_AGENT_SHA256` with a supported Linux x64 agent release and its independently verified SHA-256. No secret is required for validate/plan.
+- Authorize the existing ARM connection for managed VM Run Command create/read/delete on the isolated lab VM. Registration is performed via protected Run Command parameters, not SSH or Terraform custom data. A new disposable VM runs the agent under a non-root user.
+- Create and authorize a separate WIF service connection named `azure-aks-helm-wif`. For each fresh cluster, an authorized administrator must bootstrap the `portfolio-apps` namespace and grant this identity Cluster User at the exact cluster scope and Azure Kubernetes Service RBAC Writer at the exact namespace scope. Do not grant cluster admin to the application identity, expose the API, or bypass local-account settings. The namespace/identity bootstrap and pool setup are not automated by this branch.
+- Keep separate provisioning, Helm and cleanup pipelines; configure their YAML paths to `aks-plan.yml`, `aks-helm.yml`, `aks-delete.yml`. ADO agent demand pins live Helm actions to the exact original Build ID. Avoid concurrent application/cleanup runs on one lab.
+
+Workflow:
+
+1. Run Validate, then Plan with the desired agent checkbox. Review quota, expected subscription, Entra group, cost and inventory. Agent-enabled Apply additionally requires explicit `allowAgentLifecycleApply` opt-in after the above prerequisites and approval of the exact plan; the RegisterAgent stage verifies the exact VM is online in the dedicated pool.
+2. Run Helm Validate (default), or select Deploy for atomic install/upgrade of the packaged NGINX chart. Set original Build ID and subscription; approve the live stage. Rollback requires an explicit revision. Helm uses temporary non-admin kubeconfig and the dedicated WIF identity.
+3. Helm-only cleanup: run Helm pipeline in Uninstall mode, with the same original Build ID/subscription; it verifies the release is absent and retains infrastructure.
+4. Full cleanup: run infrastructure deletion preview, then Delete with agentEnabled checked for an agent-enabled lab. Inventory is matched, approval is required, application is uninstalled on the exact agent, service and registration are removed using the hosted controller, and the unchanged inventory is verified before deleting the isolated AKS resources. AKS-only historical cleanup remains supported with agentEnabled unchecked.
+5. If registration, Helm access or deregistration fails, deletion fails closed. A partially provisioned VM or stale/offline agent requires administrator recovery before retrying. Never bypass inventory/deregistration guards or use a different lab's agent. Live test still pending; ADO hosted validation consumes build minutes but creates no Azure resources.
+
+References: [Linux agent](https://learn.microsoft.com/azure/devops/pipelines/agents/linux-agent), [Linux managed Run Command](https://learn.microsoft.com/azure/virtual-machines/linux/run-command-managed), [AKS Azure RBAC](https://learn.microsoft.com/azure/aks/manage-azure-rbac).
