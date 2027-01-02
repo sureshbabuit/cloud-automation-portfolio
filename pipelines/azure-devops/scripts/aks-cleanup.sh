@@ -29,14 +29,38 @@ trap 'rm -rf "$tmp"' EXIT
 az group show -n "$rg" -o json > "$tmp/group.json"
 jq -e --arg managed "$managed_by" --arg region "$region" '.location == $region and .tags.project == "cloud-automation-portfolio" and .tags.workload == "aks" and .tags.environment == "lab" and .tags.managed_by == $managed and .tags.ci_owner == "azure-devops"' "$tmp/group.json" >/dev/null
 az resource list -g "$rg" -o json > "$tmp/parent.json"
-jq -e --arg c "$cluster" --arg v "vnet-$prefix" --arg i "id-$prefix" '
+jq -e --arg c "$cluster" --arg v "vnet-$prefix" --arg i "id-$prefix" --arg p "$prefix" --arg layout "$layout" '
   all(.[]; (.type | ascii_downcase) as $t |
     if $t == "microsoft.containerservice/managedclusters" then .name == $c
     elif $t == "microsoft.network/virtualnetworks" then .name == $v
-    elif $t == "microsoft.network/virtualnetworks/subnets" then .name == ($v + "/snet-aks-nodes")
+    elif $t == "microsoft.network/virtualnetworks/subnets" then .name == ($v + "/snet-aks-nodes") or ($layout == "legacy" and .name == ($v + "/snet-aks-agent"))
     elif $t == "microsoft.managedidentity/userassignedidentities" then .name == $i
+    elif $layout == "legacy" then
+      if $t == "microsoft.compute/virtualmachines" then .name == ("vm-" + $p + "-agent")
+      elif $t == "microsoft.compute/disks" then .name == ("osdisk-" + $p + "-agent")
+      elif $t == "microsoft.network/networksecuritygroups" then .name == ("nsg-" + $p + "-agent")
+      elif $t == "microsoft.network/networkinterfaces" then .name == ("nic-" + $p + "-agent")
+      elif $t == "microsoft.network/publicipaddresses" then .name == ("pip-" + $p + "-agent-egress")
+      elif $t == "microsoft.network/natgateways" then .name == ("nat-" + $p + "-agent")
+      else false end
     else false end)
 ' "$tmp/parent.json" >/dev/null
+
+# Agent-enabled labs require Helm uninstall and pool deregistration before RG deletion.
+# This guard intentionally blocks destructive cleanup until that workflow is implemented.
+agent_present=false
+if [[ "$layout" == legacy ]]; then
+  if jq -e --arg p "$prefix" 'any(.[]; .name == ("vm-" + $p + "-agent") or .name == ("osdisk-" + $p + "-agent") or .name == ("nsg-" + $p + "-agent") or .name == ("nic-" + $p + "-agent") or .name == ("pip-" + $p + "-agent-egress") or .name == ("nat-" + $p + "-agent") or .name == ("vnet-" + $p + "/snet-aks-agent"))' "$tmp/parent.json" >/dev/null; then
+    agent_present=true
+  fi
+  if jq -e --arg v "vnet-$prefix" 'any(.[]; .name == $v and (.type | ascii_downcase) == "microsoft.network/virtualnetworks")' "$tmp/parent.json" >/dev/null; then
+    az network vnet subnet list -g "$rg" --vnet-name "vnet-$prefix" -o json > "$tmp/legacy-subnets.json"
+    jq -e 'all(.[]; .name == "snet-aks-nodes" or .name == "snet-aks-agent")' "$tmp/legacy-subnets.json" >/dev/null
+    if jq -e 'any(.[]; .name == "snet-aks-agent")' "$tmp/legacy-subnets.json" >/dev/null; then
+      agent_present=true
+    fi
+  fi
+fi
 
 az aks list -g "$rg" -o json > "$tmp/clusters.json"
 jq -e --arg name "$cluster" --arg nodes "$nodes" 'length <= 1 and all(.[]; .name == $name and (.nodeResourceGroup | ascii_downcase) == ($nodes | ascii_downcase) and .tags.ci_owner == "azure-devops" and .tags.workload == "aks")' "$tmp/clusters.json" >/dev/null
@@ -75,14 +99,18 @@ if [[ "$layout" == fixed ]]; then
 fi
 
 # Inventory must remain identical between review and deletion.
-jq -n --arg subscription "$sub" --arg rg "$rg" --arg nodes "$nodes" --slurpfile parent "$tmp/parent.json" --slurpfile dependent "$tmp/nodes.json" --slurpfile clusters "$tmp/clusters.json" --slurpfile roles "$tmp/roles.json" --arg layout "$layout" '
-  {subscription:$subscription, layout:$layout, subnetRoleAssignments:$roles[0], resourceGroup:$rg, nodeResourceGroup:$nodes, clusterIds:($clusters[0]|map(.id)|sort), resources:(($parent[0]+$dependent[0])|map({id,type,name})|sort_by(.id))}
+jq -n --arg subscription "$sub" --arg rg "$rg" --arg nodes "$nodes" --slurpfile parent "$tmp/parent.json" --slurpfile dependent "$tmp/nodes.json" --slurpfile clusters "$tmp/clusters.json" --slurpfile roles "$tmp/roles.json" --arg layout "$layout" --argjson agentPresent "$agent_present" '
+  {agentResourcesPresent:$agentPresent,subscription:$subscription, layout:$layout, subnetRoleAssignments:$roles[0], resourceGroup:$rg, nodeResourceGroup:$nodes, clusterIds:($clusters[0]|map(.id)|sort), resources:(($parent[0]+$dependent[0])|map({id,type,name})|sort_by(.id))}
 ' > "$snapshot"
 cat "$snapshot"
 
 if [ "$action" = delete ]; then
   approved="${3:?approved inventory required}"
   diff -u "$approved" "$snapshot"
+  if [[ "$agent_present" == true ]]; then
+    echo "Agent-enabled deletion blocked: Helm uninstall and agent deregistration workflow is not ready." >&2
+    exit 1
+  fi
   if [ "$has_cluster" = 1 ]; then
     az aks delete -g "$rg" -n "$cluster" --yes
     test "$(az aks list -g "$rg" --query 'length(@)' -o tsv)" = 0
