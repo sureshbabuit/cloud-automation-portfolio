@@ -2,6 +2,21 @@
 trigger: none
 pr: none
 
+parameters:
+- name: mode
+  type: string
+  default: validate
+  values: [validate, deploy, rollback, uninstall]
+- name: labId
+  type: string
+  default: ''
+- name: expectedSubscriptionId
+  type: string
+  default: ''
+- name: rollbackRevision
+  type: string
+  default: '0'
+
 variables:
   chartRoot: azure/aks/helm/nginx
   releaseName: portfolio-nginx
@@ -36,6 +51,37 @@ stages:
     - publish: $(Build.ArtifactStagingDirectory)/helm-chart
       artifact: helm-chart
 
-# Live deployment, upgrade and rollback will be added after validation.
-# The private AKS API requires a network-connected agent and a dedicated
-# least-privilege deployment identity. Do not expose the cluster or use admin kubeconfig.
+- ${{ if in(parameters.mode, 'deploy', 'rollback', 'uninstall') }}:
+  - stage: Approve
+    dependsOn: Validate
+    condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+    jobs:
+    - job: Review
+      pool: server
+      timeoutInMinutes: 1440
+      steps:
+      - task: ManualValidation@0
+        timeoutInMinutes: 720
+        inputs:
+          notifyUsers: ''
+          instructions: Review the chart artifact, operation, original AKS deployment Build ID, subscription and rollback revision. Approve only the intended lab and application.
+          onTimeout: reject
+  - stage: LiveHelm
+    dependsOn: Approve
+    condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+    jobs:
+    - job: HelmOperation
+      timeoutInMinutes: 20
+      pool:
+        name: portfolio-aks-private
+        demands:
+        - Agent.Name -equals vm-portfolio-aks-ado-${{ parameters.labId }}-agent
+      steps:
+      - download: current
+        artifact: helm-chart
+      - template: templates/aks-helm-live.yml
+        parameters:
+          action: '${{ parameters.mode }}'
+          labId: '${{ parameters.labId }}'
+          expectedSubscriptionId: '${{ parameters.expectedSubscriptionId }}'
+          rollbackRevision: '${{ parameters.rollbackRevision }}'

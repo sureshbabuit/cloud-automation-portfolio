@@ -6,6 +6,10 @@ parameters:
   type: string
   default: preview
   values: [preview, delete]
+- name: agentEnabled
+  displayName: Agent-enabled lab (requires Helm uninstall and deregistration)
+  type: boolean
+  default: false
 - name: layout
   displayName: Deployment layout (legacy = build-specific Terraform-managed group)
   type: string
@@ -44,7 +48,13 @@ stages:
           set -euo pipefail
           mkdir -p "$(Build.ArtifactStagingDirectory)/aks-cleanup"
           bash pipelines/azure-devops/scripts/aks-cleanup.sh preview "$(Build.ArtifactStagingDirectory)/aks-cleanup/inventory.json"
+          if [[ "$MODE" == delete ]]; then
+            expected="${AGENT_ENABLED,,}"
+            jq -e --argjson expected "$expected" '.agentResourcesPresent == $expected' "$(Build.ArtifactStagingDirectory)/aks-cleanup/inventory.json" >/dev/null
+          fi
       env:
+        MODE: '${{ parameters.mode }}'
+        AGENT_ENABLED: '${{ parameters.agentEnabled }}'
         EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
         LAB_ID: '${{ parameters.labId }}'
         LAB_LAYOUT: '${{ parameters.layout }}'
@@ -66,8 +76,28 @@ stages:
           notifyUsers: ''
           instructions: Review the exact subscription, lab Build ID, AKS cluster and both resource group inventories. Approval permanently deletes this isolated AKS lab, including workloads and disks. Build-specific (legacy) layout deletes the entire Terraform-managed AKS lab group; fixed layout is retained only for historical bootstrap deployments. Reject any unexpected resource. Do not approve shared infrastructure.
           onTimeout: reject
+  - ${{ if eq(parameters.agentEnabled, true) }}:
+    - stage: UninstallHelm
+      dependsOn: Approve
+      condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+      jobs:
+      - job: Uninstall
+        timeoutInMinutes: 20
+        pool:
+          name: portfolio-aks-private
+          demands:
+          - Agent.Name -equals vm-portfolio-aks-ado-${{ parameters.labId }}-agent
+        steps:
+        - template: templates/aks-helm-live.yml
+          parameters:
+            action: uninstall
+            labId: '${{ parameters.labId }}'
+            expectedSubscriptionId: '${{ parameters.expectedSubscriptionId }}'
   - stage: Delete
-    dependsOn: Approve
+    ${{ if eq(parameters.agentEnabled, true) }}:
+      dependsOn: UninstallHelm
+    ${{ else }}:
+      dependsOn: Approve
     condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
     jobs:
     - job: DeleteLab
@@ -85,8 +115,14 @@ stages:
           scriptLocation: inlineScript
           inlineScript: |
             set -euo pipefail
+            if [[ "${AGENT_ENABLED,,}" == true ]]; then
+              export HELM_UNINSTALL_VERIFIED=true
+            fi
             bash pipelines/azure-devops/scripts/aks-cleanup.sh delete "$(Agent.TempDirectory)/inventory.json" "$(Pipeline.Workspace)/aks-cleanup-inventory/inventory.json"
         env:
+          AGENT_ENABLED: '${{ parameters.agentEnabled }}'
+          ADO_ORG_URL: $(System.CollectionUri)
+          AKS_AGENT_PAT: $(AKS_AGENT_PAT)
           EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
           LAB_ID: '${{ parameters.labId }}'
           LAB_LAYOUT: '${{ parameters.layout }}'

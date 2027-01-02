@@ -14,6 +14,10 @@ parameters:
   displayName: Provision private Ubuntu agent VM
   type: boolean
   default: true
+- name: allowAgentLifecycleApply
+  displayName: Explicitly allow first live agent lifecycle test (requires prerequisites)
+  type: boolean
+  default: false
 - name: expectedSubscriptionId
   type: string
   default: ''
@@ -37,7 +41,7 @@ stages:
     - template: templates/install-terraform.yml
     - bash: |
         set -euo pipefail
-        bash -n pipelines/azure-devops/scripts/aks-bootstrap-check.sh
+        for script in pipelines/azure-devops/scripts/aks-{bootstrap-check,agent-vm,agent-lifecycle,helm-live,cleanup}.sh; do bash -n "$script"; done
         cd "$(tfRoot)"
         terraform fmt -check
         terraform init -backend=false -input=false
@@ -72,10 +76,17 @@ stages:
             export TF_IN_AUTOMATION=true
             ENABLE_AGENT="${ENABLE_AGENT,,}"
             [[ "$ENABLE_AGENT" == true || "$ENABLE_AGENT" == false ]]
-            # Do not permit an enabled-agent apply until full cleanup is implemented.
             if [[ "$ENABLE_AGENT" == true && "$MODE" == apply ]]; then
-              echo "Agent-enabled apply is blocked until common cleanup is ready." >&2
-              exit 1
+              [[ "${ALLOW_AGENT_LIFECYCLE,,}" == true ]] || { echo "Agent-enabled apply requires explicit lifecycle opt-in."; exit 1; }
+              [[ "${AKS_AGENT_PAT:-}" =~ ^[A-Za-z0-9]+$ ]]
+              [[ "${AKS_AGENT_VERSION:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+              [[ "${AKS_AGENT_SHA256:-}" =~ ^[[:xdigit:]]{64}$ ]]
+              org="${ADO_ORG_URL%/}"
+              [[ "$org" =~ ^https://dev\.azure\.com/[A-Za-z0-9_-]+$ ]]
+              printf 'user = ":%s"\n' "$AKS_AGENT_PAT" | curl --config - --fail --silent --show-error \
+                "$org/_apis/distributedtask/pools?poolName=portfolio-aks-private&api-version=7.1" |
+                jq -e '[.value[] | select(.name == "portfolio-aks-private" and .isHosted == false)] | length == 1' >/dev/null
+              unset AKS_AGENT_PAT
             fi
             export TF_VAR_enable_self_hosted_agent="$ENABLE_AGENT"
             if [[ "$ENABLE_AGENT" == true ]]; then
@@ -108,6 +119,11 @@ stages:
             fi
         env:
           MODE: '${{ parameters.mode }}'
+          ALLOW_AGENT_LIFECYCLE: '${{ parameters.allowAgentLifecycleApply }}'
+          ADO_ORG_URL: $(System.CollectionUri)
+          AKS_AGENT_PAT: $(AKS_AGENT_PAT)
+          AKS_AGENT_VERSION: $(AKS_AGENT_VERSION)
+          AKS_AGENT_SHA256: $(AKS_AGENT_SHA256)
           ENABLE_AGENT: '${{ parameters.enableSelfHostedAgent }}'
           EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
           ADMIN_GROUP_ID: '${{ parameters.entraAdminGroupObjectId }}'
@@ -158,7 +174,7 @@ stages:
             test -n "$EXPECTED_SUBSCRIPTION_ID"
             test "$ARM_SUBSCRIPTION_ID" = "$EXPECTED_SUBSCRIPTION_ID"
             ENABLE_AGENT="${ENABLE_AGENT,,}"
-            [[ "$ENABLE_AGENT" == false ]] # Agent-enabled apply remains blocked until cleanup is ready.
+            [[ "$ENABLE_AGENT" == false || ( "$ENABLE_AGENT" == true && "${ALLOW_AGENT_LIFECYCLE,,}" == true ) ]]
             export TF_IN_AUTOMATION=true TF_VAR_name_prefix="portfolio-aks-ado-$(Build.BuildId)"
             rg="rg-$TF_VAR_name_prefix"
             nodes="rg-$TF_VAR_name_prefix-nodes"
@@ -179,8 +195,34 @@ stages:
             az resource list -g "$rg" --query '[].{name:name,type:type}' -o table
         env:
           ENABLE_AGENT: '${{ parameters.enableSelfHostedAgent }}'
+          ALLOW_AGENT_LIFECYCLE: '${{ parameters.allowAgentLifecycleApply }}'
           EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
           TF_VAR_location: '${{ parameters.location }}'
       - publish: $(Build.ArtifactStagingDirectory)/aks-state
         artifact: aks-state
         condition: succeededOrFailed()
+  - ${{ if eq(parameters.enableSelfHostedAgent, true) }}:
+    - stage: RegisterAgent
+      dependsOn: Apply
+      condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+      jobs:
+      - job: Register
+        timeoutInMinutes: 40
+        steps:
+        - checkout: self
+          persistCredentials: false
+        - task: AzureCLI@2
+          inputs:
+            azureSubscription: azure-terraform-lab-wif
+            scriptType: bash
+            scriptLocation: inlineScript
+            inlineScript: |
+              set -euo pipefail
+              bash pipelines/azure-devops/scripts/aks-agent-lifecycle.sh register
+          env:
+            LAB_ID: $(Build.BuildId)
+            EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
+            ADO_ORG_URL: $(System.CollectionUri)
+            AKS_AGENT_PAT: $(AKS_AGENT_PAT)
+            AKS_AGENT_VERSION: $(AKS_AGENT_VERSION)
+            AKS_AGENT_SHA256: $(AKS_AGENT_SHA256)
