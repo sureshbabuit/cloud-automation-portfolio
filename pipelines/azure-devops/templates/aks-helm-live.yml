@@ -1,0 +1,34 @@
+# Private Helm job steps. Caller must select the exact agent via pool demand.
+parameters:
+- name: action
+  type: string
+- name: labId
+  type: string
+- name: expectedSubscriptionId
+  type: string
+- name: rollbackRevision
+  type: string
+  default: '0'
+
+steps:
+- checkout: self
+  persistCredentials: false
+- task: HelmInstaller@1
+  inputs:
+    helmVersionToInstall: '3.19.0'
+- task: AzureCLI@2
+  displayName: Execute verified Helm operation
+  inputs:
+    azureSubscription: azure-aks-helm-wif
+    scriptType: bash
+    scriptLocation: inlineScript
+    inlineScript: |
+      set -euo pipefail
+      bash pipelines/azure-devops/scripts/aks-helm-live.sh "$HELM_ACTION"
+  env:
+    HELM_ACTION: '${{ parameters.action }}'
+    LAB_ID: '${{ parameters.labId }}'
+    EXPECTED_SUBSCRIPTION_ID: '${{ parameters.expectedSubscriptionId }}'
+    AGENT_NAME: $(Agent.Name)
+    ROLLBACK_REVISION: '${{ parameters.rollbackRevision }}'
+    CHART_ARTIFACT: $(Pipeline.Workspace)/helm-chart
