@@ -47,7 +47,7 @@ jq -e --arg c "$cluster" --arg v "vnet-$prefix" --arg i "id-$prefix" --arg p "$p
 ' "$tmp/parent.json" >/dev/null
 
 # Agent-enabled labs require Helm uninstall and pool deregistration before RG deletion.
-# This guard intentionally blocks destructive cleanup until that workflow is implemented.
+# Never delete agent resources before verified Helm uninstall and pool deregistration.
 agent_present=false
 if [[ "$layout" == legacy ]]; then
   if jq -e --arg p "$prefix" 'any(.[]; .name == ("vm-" + $p + "-agent") or .name == ("osdisk-" + $p + "-agent") or .name == ("nsg-" + $p + "-agent") or .name == ("nic-" + $p + "-agent") or .name == ("pip-" + $p + "-agent-egress") or .name == ("nat-" + $p + "-agent") or .name == ("vnet-" + $p + "/snet-aks-agent"))' "$tmp/parent.json" >/dev/null; then
@@ -108,8 +108,14 @@ if [ "$action" = delete ]; then
   approved="${3:?approved inventory required}"
   diff -u "$approved" "$snapshot"
   if [[ "$agent_present" == true ]]; then
-    echo "Agent-enabled deletion blocked: Helm uninstall and agent deregistration workflow is not ready." >&2
-    exit 1
+    [[ "${HELM_UNINSTALL_VERIFIED:-false}" == true ]] || {
+      echo "Agent-enabled deletion blocked: Helm uninstall has not been verified." >&2
+      exit 1
+    }
+    bash "$(dirname "$0")/aks-agent-lifecycle.sh" remove
+    # Recheck inventory after managed Run Command is removed. All original resources must still match.
+    bash "$0" preview "$tmp/post-agent.json"
+    diff -u "$approved" "$tmp/post-agent.json"
   fi
   if [ "$has_cluster" = 1 ]; then
     az aks delete -g "$rg" -n "$cluster" --yes
