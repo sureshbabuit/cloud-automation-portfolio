@@ -1,0 +1,41 @@
+# Independent application pipeline. No infrastructure provisioning.
+trigger: none
+pr: none
+
+variables:
+  chartRoot: azure/aks/helm/nginx
+  releaseName: portfolio-nginx
+  namespace: portfolio-apps
+
+pool:
+  vmImage: ubuntu-24.04
+
+stages:
+- stage: Validate
+  displayName: Validate NGINX Helm chart (offline)
+  jobs:
+  - job: ValidateChart
+    steps:
+    - checkout: self
+      persistCredentials: false
+    - bash: |
+        set -euo pipefail
+        helm version --short
+        helm lint --strict "$CHART_ROOT"
+        mkdir -p "$ARTIFACT_DIRECTORY"
+        helm template "$RELEASE_NAME" "$CHART_ROOT" \
+          --namespace "$NAMESPACE" > "$ARTIFACT_DIRECTORY/rendered.yaml"
+        helm package "$CHART_ROOT" --destination "$ARTIFACT_DIRECTORY"
+        (cd "$ARTIFACT_DIRECTORY" && sha256sum ./*.tgz rendered.yaml > SHA256SUMS)
+      displayName: Lint, render and package chart
+      env:
+        CHART_ROOT: $(chartRoot)
+        RELEASE_NAME: $(releaseName)
+        NAMESPACE: $(namespace)
+        ARTIFACT_DIRECTORY: $(Build.ArtifactStagingDirectory)/helm-chart
+    - publish: $(Build.ArtifactStagingDirectory)/helm-chart
+      artifact: helm-chart
+
+# Live deployment, upgrade and rollback will be added after validation.
+# The private AKS API requires a network-connected agent and a dedicated
+# least-privilege deployment identity. Do not expose the cluster or use admin kubeconfig.
